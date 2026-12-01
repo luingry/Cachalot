@@ -454,6 +454,8 @@ namespace Cachalot.Module.Views
 
         private void OnRetryBackend(object sender, RoutedEventArgs e) => _service.Backend.EnsureStarted();
 
+        private void OnSaveDiagnostics(object sender, RoutedEventArgs e) => _module.SaveDiagnostics();
+
         private void OnListsChanged(object sender, NotifyCollectionChangedEventArgs e)
         {
             if (sender == _service.Active)

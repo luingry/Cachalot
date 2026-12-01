@@ -10,6 +10,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using SwissTechKnife.Sdk;
+using Cachalot.Module.Diagnostics;
 using Cachalot.Module.Native;
 
 namespace Cachalot.Module.Backend
@@ -87,6 +88,12 @@ namespace Cachalot.Module.Backend
 
         /// <summary>Last lines the backend printed (shown when it fails).</summary>
         public string LastError { get; private set; }
+
+        /// <summary>The python.exe the backend runs on; null until chosen.</summary>
+        public string PythonPath
+        {
+            get { lock (_gate) return _pythonPath; }
+        }
 
         /// <summary>Why preparing the Python runtime failed (readable, Portuguese); null when it did not.</summary>
         public string PreparationError { get; private set; }
@@ -398,6 +405,7 @@ namespace Cachalot.Module.Backend
                 }
                 _progress = text;
             }
+            (_log as RecentLog)?.Record("prepare", text);
             Task.Run(() =>
             {
                 try { ProgressChanged?.Invoke(text); }
@@ -576,6 +584,7 @@ namespace Cachalot.Module.Backend
             {
                 return;
             }
+            (_log as RecentLog)?.Record("backend", line);
             lock (_recentOutput)
             {
                 _recentOutput.AddLast(line);
@@ -643,6 +652,7 @@ namespace Cachalot.Module.Backend
             {
                 return;
             }
+            (_log as RecentLog)?.Record("state", _state + " -> " + state);
             _state = state;
             Task.Run(() =>
             {

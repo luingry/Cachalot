@@ -899,5 +899,7 @@ namespace Cachalot.Module.Views
             Ui.SetIcon(button, glyph);
             return button;
         }
+
+        private void OnSaveDiagnostics(object sender, RoutedEventArgs e) => _module.SaveDiagnostics();
     }
 }

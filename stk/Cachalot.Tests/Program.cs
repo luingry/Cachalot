@@ -12,6 +12,7 @@ using SwissTechKnife.Sdk;
 using Cachalot.Module;
 using Cachalot.Module.Backend;
 using Cachalot.Module.Bridge;
+using Cachalot.Module.Diagnostics;
 using Cachalot.Module.Downloads;
 using Cachalot.Module.Native;
 using Cachalot.Module.Setup;
@@ -53,6 +54,7 @@ namespace Cachalot.Tests
             Run("python: helper processes never hang", ProcessRunnerNeverHangs);
             Run("python: locator skips aliases, reads versions", LocatorCandidates);
             Run("python: runtime download checks the hash", () => RuntimeDownloadHashAsync().GetAwaiter().GetResult());
+            Run("diagnostics: last 5 minutes, kept across a restart, exported", RecentLogWindow);
 
             if (args.Contains("--integration"))
             {
@@ -704,6 +706,50 @@ namespace Cachalot.Tests
             True(check.Ok, "websockets + yt-dlp import");
             True(!Directory.EnumerateFiles(Path.Combine(dir, "python", "downloads")).Any(), "downloads cleaned up");
             try { Directory.Delete(dir, true); } catch (IOException) { }
+        }
+
+        private sealed class NullLog : IModuleLog
+        {
+            public readonly List<string> Lines = new List<string>();
+            public void Info(string message) => Lines.Add(message);
+            public void Warn(string message) => Lines.Add(message);
+            public void Error(string message, Exception exception) => Lines.Add(message);
+        }
+
+        private static void RecentLogWindow()
+        {
+            string data = TempDir();
+            DateTime clock = new DateTime(2026, 11, 30, 10, 0, 0);
+            var host = new NullLog();
+            var log = new RecentLog(host, data, () => clock, autoFlush: false);
+            log.Info("old line");
+            clock = clock.AddMinutes(4);
+            log.Record("backend", "pip: Collecting yt-dlp\nsecond line");
+            log.Warn("recent warning");
+            True(host.Lines.Count == 2 && host.Lines.Contains("old line"), "module log still reaches the host");
+            True(log.Snapshot().Count == 4, "everything inside 5 minutes kept");
+
+            clock = clock.AddMinutes(2); // "old line" is now 6 minutes old
+            List<string> lines = log.Snapshot();
+            True(lines.Count == 3 && !lines.Any(l => l.Contains("old line")), "older than 5 minutes dropped");
+            True(lines.Any(l => l.Contains("[backend] second line")), "multi-line text split, source tagged");
+
+            log.Flush();
+            log.Dispose();
+            var next = new RecentLog(host, data, () => clock, autoFlush: false); // restart (or after a crash)
+            True(File.ReadAllText(next.PreviousFile).Contains("recent warning"), "previous session kept on disk");
+            next.Record("state", "Stopped -> Preparing");
+
+            File.WriteAllText(Path.Combine(data, "backend.log"), "[*] Cachalot · servidor em ws://127.0.0.1:1\n");
+            string export = Path.Combine(data, "diag.txt");
+            using (new FileStream(Path.Combine(data, "backend.log"), FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite))
+            {
+                next.Export(export, "Cachalot 2.7.1 · header", data); // backend.log open for writing, like a live backend
+            }
+            string text = File.ReadAllText(export);
+            True(text.Contains("Cachalot 2.7.1 · header") && text.Contains("Stopped -> Preparing"), "header and current minutes");
+            True(text.Contains("recent warning") && text.Contains("servidor em ws://"), "previous session and backend.log tail");
+            next.Dispose();
         }
 
         // ── tiny harness ──

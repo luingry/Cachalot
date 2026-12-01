@@ -30,6 +30,11 @@ do script no `sys.path`: o backend roda com `-B -u -X utf8` e o `servidor.py` in
 Rodar o pip do wheel para instalar a si mesmo é recusado no Windows ("To modify pip, please run…"); por isso o
 wheel é só extraído. Para trocar de versão: atualizar `PythonVersion`, `PthName` e os três hashes em
 `PrivateRuntime.cs` (os hashes estão em `python.org/api/v2/downloads/release_file/?release=<id>`).
+**Para debugar na máquina do usuário:** peça *Configurações › Diagnóstico › Salvar diagnóstico* (ou o botão no
+painel de erro). O arquivo traz ambiente (versões, Python em uso, estado do motor), os últimos 5 min de tudo
+(`RecentLog`: log do módulo, saída do backend e do pip, trocas de estado, notificações), os últimos minutos da sessão
+anterior (`diagnosticsecent.previous.log`, sobrevive a crash: espelhado em disco a cada 5 s) e o fim do
+`backend.log`.
 
 ---
 

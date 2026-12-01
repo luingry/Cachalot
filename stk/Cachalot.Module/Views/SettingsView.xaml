@@ -431,5 +431,16 @@
             <TextBlock x:Name="VersionText" Style="{StaticResource Text.Secondary}" VerticalAlignment="Center" />
             <Button Grid.Column="1" Style="{StaticResource Button.Ghost}" Content="Ver log do motor" Click="OnOpenLog" VerticalAlignment="Center" />
         </Grid>
+        <Grid Style="{StaticResource FieldRow}">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+                <TextBlock Text="Diagnóstico" Style="{StaticResource Text.BodyStrong}" />
+                <TextBlock Text="Grava num arquivo tudo o que o Cachalot fez nos últimos 5 minutos (e antes de fechar da última vez), para mandar a quem for ajudar." Style="{StaticResource Hint}" />
+            </StackPanel>
+            <Button Grid.Column="1" Style="{StaticResource Button.Ghost}" ui:Ui.Icon="&#xE74E;" Content="Salvar diagnóstico" Click="OnSaveDiagnostics" VerticalAlignment="Center" />
+        </Grid>
     </StackPanel>
 </UserControl>
