@@ -9,6 +9,7 @@ using System.Windows.Controls;
 using SwissTechKnife.Sdk;
 using Cachalot.Module.Bridge;
 using Cachalot.Module.Channels;
+using Cachalot.Module.Diagnostics;
 using Cachalot.Module.Downloads;
 using Cachalot.Module.Native;
 using Cachalot.Module.Setup;
@@ -26,6 +27,7 @@ namespace Cachalot.Module
         private const uint VirtualKeyD = 0x44;
 
         private IModuleContext _context;
+        private RecentLog _recent;
         private PreferencesStore _prefsStore;
         private Preferences _prefs;
         private DownloadService _service;
@@ -37,8 +39,12 @@ namespace Cachalot.Module
 
         public void Initialize(IModuleContext context)
         {
-            _context = context;
             Directory.CreateDirectory(context.DataDirectory);
+            // Every log line, backend output and notification of the last minutes, for "Salvar diagnóstico".
+            _recent = new RecentLog(context.Log, context.DataDirectory);
+            _context = new DiagnosticContext(context, _recent);
+            _recent.Record("module", $"Cachalot {context.ModuleVersion} started (host {context.HostVersion}, {Environment.OSVersion}, "
+                + $"{System.Runtime.InteropServices.RuntimeInformation.OSArchitecture})");
             _prefsStore = new PreferencesStore(context.DataDirectory);
             _prefs = _prefsStore.Load();
             if (_prefs.NeedsSave)
@@ -102,6 +108,70 @@ namespace Cachalot.Module
             Stop();
             _service?.Dispose();
             _service = null;
+            _recent?.Record("module", "Cachalot stopped");
+            _recent?.Dispose();
+        }
+
+        /// <summary>
+        /// Asks where to save and writes the diagnostics file (last minutes of everything, previous session,
+        /// backend logs, environment), then shows it in Explorer.
+        /// </summary>
+        internal void SaveDiagnostics()
+        {
+            var dialog = new Microsoft.Win32.SaveFileDialog
+            {
+                Title = "Salvar diagnóstico do Cachalot",
+                FileName = "cachalot-diagnostico-" + DateTime.Now.ToString("yyyyMMdd-HHmm") + ".txt",
+                Filter = "Texto (*.txt)|*.txt",
+                InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+            };
+            if (dialog.ShowDialog() != true)
+            {
+                return;
+            }
+            try
+            {
+                _recent.Export(dialog.FileName, DiagnosticsHeader(), _context.DataDirectory);
+                Process.Start("explorer.exe", "/select,\"" + dialog.FileName + "\"");
+            }
+            catch (Exception error) when (error is IOException || error is UnauthorizedAccessException || error is System.ComponentModel.Win32Exception)
+            {
+                _context.Notify("Não deu para salvar o diagnóstico: " + error.Message, NotificationKind.Warning);
+            }
+        }
+
+        internal RecentLog RecentLog => _recent;
+
+        internal string DiagnosticsHeader()
+        {
+            var lines = new List<string>
+            {
+                "Cachalot " + _context.ModuleVersion + " · SwissTechKnife " + _context.HostVersion,
+                "Windows: " + Environment.OSVersion + " · " + System.Runtime.InteropServices.RuntimeInformation.OSArchitecture
+                    + " · .NET " + Environment.Version,
+                "Pasta de dados: " + _context.DataDirectory,
+            };
+            if (_service != null)
+            {
+                Backend.BackendHost backend = _service.Backend;
+                lines.Add("Motor: " + backend.State + (string.IsNullOrEmpty(backend.Progress) ? string.Empty : " · " + backend.Progress));
+                lines.Add("Python: " + (backend.PythonPath ?? "(ainda não escolhido)"));
+                if (backend.PreparationError != null)
+                {
+                    lines.Add("Erro na preparação: " + backend.PreparationError);
+                }
+                if (!string.IsNullOrEmpty(backend.LastError))
+                {
+                    lines.Add("Último erro: " + backend.LastError.Replace(Environment.NewLine, " | "));
+                }
+                lines.Add($"Downloads: {_service.Active.Count} ativos, {_service.Completed.Count} concluídos");
+            }
+            else
+            {
+                lines.Add("Motor: não iniciado nesta sessão");
+            }
+            lines.Add("Python próprio pronto: " + new Backend.PrivateRuntime(_context.DataDirectory).IsReady);
+            return string.Join(Environment.NewLine, lines);
         }
 
         internal IModuleContext Context => _context;

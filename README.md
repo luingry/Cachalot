@@ -46,9 +46,10 @@ Cada site esconde o download de um jeito: o YouTube quer um programa, o Instagra
 
 ## Começando
 
-1. Instale o [SwissTechKnife](https://github.com/luingry/SwissTechKnife/releases/latest) e o **Python 3** (`winget install Python.Python.3.12`).
+1. Instale o [SwissTechKnife](https://github.com/luingry/SwissTechKnife/releases/latest).
 2. No SwissTechKnife, abra **Módulos** → **Cachalot** → **Instalar**.
-3. Clique em **Cachalot** na barra lateral, cole um link e pressione **Baixar**.
+3. Clique em **Cachalot** na barra lateral, cole um link e pressione **Baixar**. Na primeira vez o Cachalot baixa o
+   próprio Python e o yt-dlp (cerca de 40 MB, um ou dois minutos); não é preciso instalar o Python.
 
 Recomendado: instale o **FFmpeg** (`winget install Gyan.FFmpeg`) para juntar vídeo e áudio, converter formatos e embutir capa e legendas.
 
@@ -110,7 +111,8 @@ Para instalar: **Cachalot** → **Configurações** → **Extensão do navegador
 
 ## Requisitos
 
-Windows 10 ou 11, [SwissTechKnife](https://github.com/luingry/SwissTechKnife) 0.5 ou mais novo e Python 3.
+Windows 10 ou 11, [SwissTechKnife](https://github.com/luingry/SwissTechKnife) 0.5 ou mais novo e internet no primeiro uso (o Cachalot traz o
+próprio Python; um Python já instalado com `websockets` e `yt-dlp` também serve).
 
 ## Para desenvolvedores
 

@@ -32,6 +32,12 @@ import uuid
 from datetime import datetime
 from urllib.parse import unquote, urlparse
 
+# O Python embutido que o módulo baixa (python3XX._pth) não põe a pasta do script no sys.path: sem isto os
+# motores irmãos (dependencias, fontes, …) não seriam encontrados.
+_PASTA_BACKEND = os.path.dirname(os.path.abspath(__file__))
+if _PASTA_BACKEND not in sys.path:
+    sys.path.insert(0, _PASTA_BACKEND)
+
 # Quando o stdout não é um console real (Popen com DEVNULL/PIPE, saída redirecionada), o Python herda a
 # codepage ANSI do Windows e os prints com acentos derrubam o processo. Ver ERRORS.md.
 try:

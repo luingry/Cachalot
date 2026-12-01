@@ -5,6 +5,39 @@ Antes de investigar um erro novo, consulte esta lista.
 
 ---
 
+## -33. Usuário novo: instalou o Python e o Cachalot ficava em "O Cachalot não respondeu. Tente de novo."
+
+**Sintoma:** numa máquina sem Python, o usuário instalava o Python pedido pela tela "Python ausente" e, ao baixar,
+só aparecia *O Cachalot não respondeu. Tente de novo.*, para sempre, sem erro nem log útil.
+**Causa:** várias armadilhas no caminho "use o Python do usuário": (1) o `python.org` de hoje (3.14+) instala pelo
+*Python install manager*, cujos `py.exe`/`python.exe` são aliases em `WindowsApps` que podem parar num prompt de
+console; o `PythonLocator` rodava `py -3` e fazia `StandardOutput.ReadToEnd()` **antes** do timeout, então a sonda
+travava, o estado ficava em `Starting` para sempre e "Tentar de novo" não fazia nada (`EnsureStarted` ignora
+`Starting`); (2) o `servidor.py` fazia `pip install` do yt-dlp no import, antes de abrir a porta, e a espera de 3 min
+do `SendAsync`/`ConnectAsync` valia também para essa instalação: internet lenta = "não respondeu" e o pip morto no meio;
+(3) Python novo demais (3.15/3.16) pode não ter wheel de alguma dependência; (4) o host aberto antes da instalação
+tem o PATH antigo.
+**Solução:** o módulo não depende mais do Python do usuário. `PrivateRuntime` baixa o pacote *embeddable* oficial
+(versão fixa, SHA-256 conferido), extrai o wheel do pip em `Lib\site-packages`, liga `import site` no `._pth` e
+instala `websockets` + `yt-dlp` (sem `curl-cffi` se ele falhar) em `%LOCALAPPDATA%\SwissTechKnife\data\vd-get\python`.
+Tudo durante o novo estado `Preparing` ("Preparando", com progresso na página), que não conta para o timeout de
+"não respondeu"; falha vira `Failed` com o motivo legível e "Tentar de novo" reaproveita o que já baixou. Um Python
+do usuário só é usado se já tiver `websockets` e `yt-dlp` (registro PEP 514, pastas usuais, PATH do registro); só
+`python.exe` reais são executados, nunca `py.exe`/WindowsApps, sempre com stdin fechado e timeout
+(`ProcessRunner`). `CACHALOT_OWN_PYTHON=1` força o Python próprio (simula máquina limpa nos testes).
+**Armadilhas do embeddable:** o `._pth` ignora `PYTHONPATH`/`PYTHONIOENCODING`/`PYTHONUNBUFFERED` e não põe a pasta
+do script no `sys.path`: o backend roda com `-B -u -X utf8` e o `servidor.py` insere a própria pasta no `sys.path`.
+Rodar o pip do wheel para instalar a si mesmo é recusado no Windows ("To modify pip, please run…"); por isso o
+wheel é só extraído. Para trocar de versão: atualizar `PythonVersion`, `PthName` e os três hashes em
+`PrivateRuntime.cs` (os hashes estão em `python.org/api/v2/downloads/release_file/?release=<id>`).
+**Para debugar na máquina do usuário:** peça *Configurações › Diagnóstico › Salvar diagnóstico* (ou o botão no
+painel de erro). O arquivo traz ambiente (versões, Python em uso, estado do motor), os últimos 5 min de tudo
+(`RecentLog`: log do módulo, saída do backend e do pip, trocas de estado, notificações), os últimos minutos da sessão
+anterior (`diagnosticsecent.previous.log`, sobrevive a crash: espelhado em disco a cada 5 s) e o fim do
+`backend.log`.
+
+---
+
 ## -31. SoundCloud: um .jpg da capa aparecia solto ao lado da música
 
 **Sintoma:** baixar uma faixa do SoundCloud (popup ou botão do player) deixava `Artista - Faixa.jpg` na pasta junto

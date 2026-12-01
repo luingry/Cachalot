@@ -10,7 +10,9 @@ using System.Threading.Tasks;
 using System.Windows.Threading;
 using SwissTechKnife.Sdk;
 using Cachalot.Module;
+using Cachalot.Module.Backend;
 using Cachalot.Module.Bridge;
+using Cachalot.Module.Diagnostics;
 using Cachalot.Module.Downloads;
 using Cachalot.Module.Native;
 using Cachalot.Module.Setup;
@@ -49,9 +51,14 @@ namespace Cachalot.Tests
             Run("bridge: auth, origin and CORS", () => BridgeAsync().GetAwaiter().GetResult());
             Run("chrome: developer mode and unpacked extension", ChromeDetection);
             Run("extension: mirror, pairing and build files", ExtensionInstall);
+            Run("python: helper processes never hang", ProcessRunnerNeverHangs);
+            Run("python: locator skips aliases, reads versions", LocatorCandidates);
+            Run("python: runtime download checks the hash", () => RuntimeDownloadHashAsync().GetAwaiter().GetResult());
+            Run("diagnostics: last 5 minutes, kept across a restart, exported", RecentLogWindow);
 
             if (args.Contains("--integration"))
             {
+                Run("integration: own Python runtime from scratch", () => PrivateRuntimeFromScratchAsync().GetAwaiter().GetResult());
                 RunOnDispatcher("integration: module + real backend", IntegrationAsync);
             }
 
@@ -623,6 +630,126 @@ namespace Cachalot.Tests
 
             installer.WritePairing("WXYZ6789");
             True(File.ReadAllText(Path.Combine(target, ExtensionInstaller.PairingFile)).Contains("WXYZ6789"), "new code written");
+        }
+
+        // ── python runtime ──
+
+        private static void ProcessRunnerNeverHangs()
+        {
+            // A prompt waiting on stdin gets EOF instead of blocking (py.exe / install manager asking y/N).
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            ProcessRunner.Result prompt = ProcessRunner.Run("cmd.exe", "/c set /p answer=Install? & echo after", TimeSpan.FromSeconds(20));
+            True(!prompt.TimedOut && watch.Elapsed < TimeSpan.FromSeconds(10), "prompt answered by EOF");
+            True(prompt.Output.Contains("after"), "output captured");
+
+            watch.Restart();
+            ProcessRunner.Result stuck = ProcessRunner.Run("ping.exe", "-n 30 127.0.0.1", TimeSpan.FromSeconds(2));
+            True(stuck.TimedOut && !stuck.Ok, "stuck process reported as timed out");
+            True(watch.Elapsed < TimeSpan.FromSeconds(12), "stuck process killed near the timeout");
+
+            ProcessRunner.Result missing = ProcessRunner.Run(@"C:\nope\python.exe", "-V", TimeSpan.FromSeconds(5));
+            True(!missing.Ok && !missing.TimedOut, "missing executable is a plain failure");
+        }
+
+        private static void LocatorCandidates()
+        {
+            True(PythonLocator.IsAlias(@"C:\Users\x\AppData\Local\Microsoft\WindowsApps\python.exe"), "WindowsApps is an alias");
+            True(PythonLocator.Candidates().All(c => !PythonLocator.IsAlias(c) && File.Exists(c)), "candidates are real files, no aliases");
+            Equal(314, PythonLocator.VersionOf("3.14-64"));
+            Equal(313, PythonLocator.VersionOf("Python313"));
+            Equal(315, PythonLocator.VersionOf("pythoncore-3.15-64"));
+            Equal(0, PythonLocator.VersionOf("PythonCore"));
+            True(PrivateRuntime.PthContents().Contains("import site") && PrivateRuntime.PthContents().Contains(@"Lib\site-packages"),
+                "._pth enables site-packages");
+        }
+
+        private static async Task RuntimeDownloadHashAsync()
+        {
+            string dir = TempDir();
+            string target = Path.Combine(dir, "python.zip");
+            using (var server = new RangeServer(64 * 1024, int.MaxValue))
+            {
+                string reason = null;
+                try
+                {
+                    await PrivateRuntime.DownloadAsync(server.Url("python.zip"), target, new string('0', 64), p => { }, l => { }, CancellationToken.None);
+                }
+                catch (InvalidOperationException error)
+                {
+                    reason = error.Message;
+                }
+                True(reason != null && reason.Contains("corrompido"), "wrong hash rejected");
+                True(!File.Exists(target) && !File.Exists(target + ".partial"), "nothing left behind");
+            }
+            string unreachable = null;
+            try
+            {
+                await PrivateRuntime.DownloadAsync("http://127.0.0.1:1/x.zip", target, new string('0', 64), p => { }, l => { }, CancellationToken.None);
+            }
+            catch (InvalidOperationException error)
+            {
+                unreachable = error.Message;
+            }
+            True(unreachable != null && unreachable.StartsWith("Sem acesso"), "offline gives a readable reason");
+        }
+
+        private static async Task PrivateRuntimeFromScratchAsync()
+        {
+            string dir = TempDir();
+            var runtime = new PrivateRuntime(dir);
+            True(!runtime.IsReady, "starts empty");
+            var steps = new List<string>();
+            string python = await runtime.EnsureAsync(steps.Add, l => { }, CancellationToken.None);
+            True(runtime.IsReady && File.Exists(python), "runtime ready");
+            True(steps.Any(s => s.StartsWith("Baixando o Python")) && steps.Any(s => s.StartsWith("Instalando o yt-dlp")), "progress reported");
+            ProcessRunner.Result check = ProcessRunner.Run(python, PythonLocator.ReadyCheck, TimeSpan.FromSeconds(60));
+            True(check.Ok, "websockets + yt-dlp import");
+            True(!Directory.EnumerateFiles(Path.Combine(dir, "python", "downloads")).Any(), "downloads cleaned up");
+            try { Directory.Delete(dir, true); } catch (IOException) { }
+        }
+
+        private sealed class NullLog : IModuleLog
+        {
+            public readonly List<string> Lines = new List<string>();
+            public void Info(string message) => Lines.Add(message);
+            public void Warn(string message) => Lines.Add(message);
+            public void Error(string message, Exception exception) => Lines.Add(message);
+        }
+
+        private static void RecentLogWindow()
+        {
+            string data = TempDir();
+            DateTime clock = new DateTime(2026, 11, 30, 10, 0, 0);
+            var host = new NullLog();
+            var log = new RecentLog(host, data, () => clock, autoFlush: false);
+            log.Info("old line");
+            clock = clock.AddMinutes(4);
+            log.Record("backend", "pip: Collecting yt-dlp\nsecond line");
+            log.Warn("recent warning");
+            True(host.Lines.Count == 2 && host.Lines.Contains("old line"), "module log still reaches the host");
+            True(log.Snapshot().Count == 4, "everything inside 5 minutes kept");
+
+            clock = clock.AddMinutes(2); // "old line" is now 6 minutes old
+            List<string> lines = log.Snapshot();
+            True(lines.Count == 3 && !lines.Any(l => l.Contains("old line")), "older than 5 minutes dropped");
+            True(lines.Any(l => l.Contains("[backend] second line")), "multi-line text split, source tagged");
+
+            log.Flush();
+            log.Dispose();
+            var next = new RecentLog(host, data, () => clock, autoFlush: false); // restart (or after a crash)
+            True(File.ReadAllText(next.PreviousFile).Contains("recent warning"), "previous session kept on disk");
+            next.Record("state", "Stopped -> Preparing");
+
+            File.WriteAllText(Path.Combine(data, "backend.log"), "[*] Cachalot · servidor em ws://127.0.0.1:1\n");
+            string export = Path.Combine(data, "diag.txt");
+            using (new FileStream(Path.Combine(data, "backend.log"), FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite))
+            {
+                next.Export(export, "Cachalot 2.7.1 · header", data); // backend.log open for writing, like a live backend
+            }
+            string text = File.ReadAllText(export);
+            True(text.Contains("Cachalot 2.7.1 · header") && text.Contains("Stopped -> Preparing"), "header and current minutes");
+            True(text.Contains("recent warning") && text.Contains("servidor em ws://"), "previous session and backend.log tail");
+            next.Dispose();
         }
 
         // ── tiny harness ──

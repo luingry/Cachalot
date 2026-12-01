@@ -1,6 +1,6 @@
 {
   "id": "vd-get",
-  "version": "2.7.0",
+  "version": "2.7.1",
   "entryAssembly": "Cachalot.Module.dll",
   "entryType": "Cachalot.Module.CachalotModule",
   "sdkVersion": 1,
@@ -8,6 +8,14 @@
   "settings": true,
   "loadMode": "memory",
   "releaseNotes": [
+    {
+      "version": "2.7.1",
+      "notes": [
+        "Python no longer has to be installed: on the first download Cachalot fetches its own Python and yt-dlp (about 40 MB, a minute or two) and shows the progress on its page. A Python you already have with yt-dlp keeps being used.",
+        "Fixed Cachalot stuck on \"O Cachalot não respondeu. Tente de novo.\" after installing Python, especially with the new Python install manager or a slow connection; if preparing fails, the page says why and \"Tentar de novo\" picks up where it stopped.",
+        "New \"Salvar diagnóstico\" (on the error panel and at the end of Settings): saves one text file with everything Cachalot did in the last 5 minutes (log, engine and installer output, notifications), the last minutes before it was last closed and the engine logs, to send to whoever is helping."
+      ]
+    },
     {
       "version": "2.7.0",
       "notes": [
