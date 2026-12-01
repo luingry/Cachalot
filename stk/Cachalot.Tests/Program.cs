@@ -430,6 +430,17 @@ namespace Cachalot.Tests
                     Equal("1,2,3,4", string.Join(",", await pcm.Content.ReadAsByteArrayAsync()));
                     Equal(HttpStatusCode.NotFound, (await transient("pcm", "{\"id\":\"other\"}", "Bearer ABCD2345")).StatusCode);
                     Equal(HttpStatusCode.BadRequest, (await transient("pcm", "{}", "Bearer ABCD2345")).StatusCode);
+                    Equal(HttpStatusCode.OK, (await transient("pick", "{}", "Bearer ABCD2345")).StatusCode);
+                    Equal("pick", transientOp);
+
+                    // The editor page Chrome opens for a file of this PC: a plain page, no pairing, the query ignored.
+                    HttpResponseMessage editor = await http.GetAsync(root + "/transient/editor?id=0123456789ab");
+                    Equal(HttpStatusCode.OK, editor.StatusCode);
+                    Equal("text/html", editor.Content.Headers.ContentType.MediaType);
+                    True((await editor.Content.ReadAsStringAsync()).Contains("modo transiente"), "editor page text");
+                    var editorFromSite = new HttpRequestMessage(HttpMethod.Get, root + "/transient/editor?id=0123456789ab");
+                    editorFromSite.Headers.Add("Origin", "https://evil.example");
+                    Equal(HttpStatusCode.Forbidden, (await http.SendAsync(editorFromSite)).StatusCode);
                 }
             }
             finally

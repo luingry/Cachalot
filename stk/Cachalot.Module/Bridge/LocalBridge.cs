@@ -45,7 +45,7 @@ namespace Cachalot.Module.Bridge
 
     /// <summary>
     /// Tiny HTTP server on 127.0.0.1 (47821–47830) for the Chrome extension: <c>GET /ping</c>, <c>GET /downloads</c>,
-    /// <c>POST /download</c>, <c>POST /audio-format</c>, <c>POST /cookies</c>, <c>POST /open-folder</c>, <c>POST /show</c>, <c>POST /cancel</c> and the transient mode's <c>POST /transient/{prepare,status,pcm,export,open,format}</c>. A raw socket instead of HttpListener so no URL reservation or admin rights are needed.
+    /// <c>POST /download</c>, <c>POST /audio-format</c>, <c>POST /cookies</c>, <c>POST /open-folder</c>, <c>POST /show</c>, <c>POST /cancel</c> and the transient mode's <c>POST /transient/{prepare,status,pcm,export,open,format,pick}</c> (and the page on <c>GET /transient/editor</c>). A raw socket instead of HttpListener so no URL reservation or admin rights are needed.
     /// Every POST needs the pairing code shown in the settings; requests from web pages (http/https origins) are refused.
     /// Idle cost: one pending accept, no polling.
     /// </summary>
@@ -219,6 +219,12 @@ namespace Cachalot.Module.Bridge
             {
                 return Json(403, new Dictionary<string, object> { ["error"] = "forbidden" });
             }
+            if (request.Method == "GET" && request.Path == LocalTransient.EditorPath)
+            {
+                // Chrome opened by Cachalot (transient mode on a file of this PC): the extension swaps this tab for its
+                // editor. No pairing needed: the page carries nothing but this text.
+                return new Response(200, Encoding.UTF8.GetBytes(LocalTransient.EditorHtml)) { ContentType = "text/html; charset=utf-8" };
+            }
             bool paired = Authorized(request);
             if (paired)
             {
@@ -355,7 +361,7 @@ namespace Cachalot.Module.Bridge
                 byte[] pcm = TransientPcmRequested == null ? null : await TransientPcmRequested(id).ConfigureAwait(false);
                 return pcm == null ? Json(404, new Dictionary<string, object> { ["error"] = "not found" }) : new Response(200, pcm);
             }
-            if (op != "prepare" && op != "status" && op != "export" && op != "open" && op != "format")
+            if (op != "prepare" && op != "status" && op != "export" && op != "open" && op != "format" && op != "pick")
             {
                 return Json(404, new Dictionary<string, object> { ["error"] = "not found" });
             }
@@ -444,6 +450,9 @@ namespace Cachalot.Module.Bridge
             public int Status { get; }
             public string Json { get; }
             public byte[] Binary { get; }
+
+            /// <summary>Set for a page (text/html); null: JSON or binary.</summary>
+            public string ContentType { get; set; }
         }
 
         private static Response Json(int status, Dictionary<string, object> data) => new Response(status, BackendHost.NewSerializer().Serialize(data));
@@ -526,7 +535,7 @@ namespace Cachalot.Module.Bridge
             byte[] payload = response.Binary ?? (response.Json == null ? new byte[0] : Encoding.UTF8.GetBytes(response.Json));
             var head = new StringBuilder();
             head.Append("HTTP/1.1 ").Append(response.Status).Append(' ').Append(Reason(response.Status)).Append("\r\n");
-            head.Append(response.Binary != null ? "Content-Type: application/octet-stream\r\n" : "Content-Type: application/json; charset=utf-8\r\n");
+            head.Append(response.ContentType != null ? "Content-Type: " + response.ContentType + "\r\n" : response.Binary != null ?"Content-Type: application/octet-stream\r\n" : "Content-Type: application/json; charset=utf-8\r\n");
             head.Append("Content-Length: ").Append(payload.Length).Append("\r\n");
             head.Append("Cache-Control: no-store\r\nConnection: close\r\n");
             if (!string.IsNullOrEmpty(request.Origin) && !IsWebPage(request.Origin))

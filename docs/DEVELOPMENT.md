@@ -63,6 +63,17 @@ A extensão transforma o cartão de uma mídia na waveform do áudio, cortada no
    recalcula em tempo real. As edições do usuário (divisórias fixadas,
    suprimidas, início/fim, `origin` = início da música marcado pela bandeira) sobrevivem a uma nova detecção.
    `withOrigin` põe o compasso 1 no início marcado: a grade é contada dali e, antes dele, não há cortes.
+4. **Arquivo do PC** (botão no topo do popup, ao lado de *Abrir o Cachalot*, e no cartão *Novo download* da página
+   do módulo; `stk/Cachalot.Module/Bridge/LocalTransient.cs`): o seletor de arquivos é o diálogo do Windows aberto
+   pelo módulo, porque o popup fecha quando perde o foco e o service worker morre com um `fetch` parado por mais de
+   30 s. Por isso `POST /transient/pick` responde na hora e o módulo segue sozinho: diálogo (dono invisível e
+   topmost quando o pedido veio do navegador), ação `preparar_arquivo` do backend (sem download: só o PCM, em
+   `<dados>/transientes/<sha1 de "arquivo:<caminho>|<tamanho>|<data>">`; as seções são cortadas do arquivo do
+   usuário, que fica fora do cache) e o Chrome aberto em `http://127.0.0.1:<porta>/transient/editor?id=<job>` (a
+   linha de comando do Chrome só aceita URLs web). Essa página da ponte é só um texto; o `tabs.onUpdated` do
+   service worker (`src/lib/localtransient.js`) troca a aba por `pages/transient.html?id=<job>`, que monta a mesma
+   view com `request: { jobId }` (só `status`, nunca `prepare`). O caminho do arquivo nunca chega à extensão. Se o
+   Cachalot reinicia, `estado` recarrega um job pronto do cache pelo id (`transientes.recarregar`).
 
 ## Instalação da extensão pelo módulo
 

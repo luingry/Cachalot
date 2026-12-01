@@ -1,6 +1,6 @@
 {
   "id": "vd-get",
-  "version": "2.7.1",
+  "version": "2.8.0",
   "entryAssembly": "Cachalot.Module.dll",
   "entryType": "Cachalot.Module.CachalotModule",
   "sdkVersion": 1,
@@ -8,6 +8,13 @@
   "settings": true,
   "loadMode": "memory",
   "releaseNotes": [
+    {
+      "version": "2.8.0",
+      "notes": [
+        "Transient mode on an audio file of your PC: a new button at the top of the extension popup, next to \"Abrir o Cachalot\", and in the Novo download card of the Cachalot page opens the Windows file picker. The chosen audio (or video) opens in transient mode in a Chrome tab, with everything the popup has, and its sections are saved to the downloads folder.",
+        "The file is not downloaded or copied: Cachalot only analyzes it and cuts the sections straight from it. Opening the same file again reuses the analysis; a changed file is analyzed again."
+      ]
+    },
     {
       "version": "2.7.1",
       "notes": [

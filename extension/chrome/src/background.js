@@ -13,6 +13,7 @@ import {
   modeForRow,
   wantsNowPlaying,
 } from "./lib/media.js";
+import { editorJobFromUrl, editorPagePath } from "./lib/localtransient.js";
 import { readMediaSession } from "./lib/pagescan.js";
 import { awaitingListing, downloadView, latestMatching } from "./lib/progress.js";
 import { parsePairingCode } from "./lib/pairing.js";
@@ -153,7 +154,28 @@ chrome.runtime.onConnect.addListener((port) => {
   });
 });
 
+/**
+ * Transient mode on a file of the PC: Cachalot opens Chrome on its bridge's editor page (Chrome takes only web URLs
+ * on its command line); this tab becomes the extension's editor page for that job.
+ */
+async function openLocalEditor(tabId, url) {
+  let port = null;
+  try {
+    port = (await chrome.storage.local.get(STORAGE_KEYS.portOverride))[STORAGE_KEYS.portOverride] ?? null;
+  } catch {
+    // the bridge's own ports still count
+  }
+  const id = editorJobFromUrl(url, { port });
+  if (!id) return false;
+  await chrome.tabs.update(tabId, { url: chrome.runtime.getURL(editorPagePath(id)) }).catch(() => {});
+  return true;
+}
+
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (changeInfo.url?.startsWith("http://127.0.0.1:") && changeInfo.url.includes("/transient/editor?")) {
+    openLocalEditor(tabId, changeInfo.url);
+    return;
+  }
   if (changeInfo.url) {
     handleTabUrlChange(tabId, changeInfo.url)
       .catch(() => false)
@@ -548,6 +570,14 @@ const handlers = {
     // no title: Cachalot uses the one its engine finds (YouTube's own, not the tab's "… - YouTube")
     const payload = buildDownloadPayload({ urls: [target], title, pageUrl: tab.url, headers, cookies: cookieList });
     return bridge.transient("prepare", { url: target, title: payload.title || "", pageUrl: payload.pageUrl, headers: payload.headers, cookies: payload.cookies });
+  },
+
+  /**
+   * Transient mode on an audio file of the PC (popup header button). Cachalot answers at once and shows the Windows
+   * file picker in front; this popup closes when it takes the focus, so Cachalot opens the editor in a tab itself.
+   */
+  async transientPickFile() {
+    return bridge.transient("pick", {});
   },
 
   async transient({ op, body }) {

@@ -141,6 +141,9 @@
                     <Grid>
                         <TextBlock Text="NOVO DOWNLOAD" Style="{StaticResource Text.Overline}" VerticalAlignment="Center" />
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                            <Button Style="{StaticResource Button.Icon.Sm}" ui:Ui.Icon="&#xE8D6;" Click="OnTransientFile" Margin="0,0,4,0"
+                                    ToolTip="Modo transiente com um arquivo de áudio do PC (abre na extensão do Chrome)"
+                                    AutomationProperties.Name="Modo transiente com um arquivo de áudio do PC" />
                             <Button Style="{StaticResource Button.Icon.Sm}" ui:Ui.Icon="&#xE8E5;" Click="OnImportFile" Margin="0,0,8,0"
                                     ToolTip="Abrir uma lista de links (.txt) ou um arquivo .torrent" />
                             <Border x:Name="StatusChip" Style="{StaticResource Chip}">
