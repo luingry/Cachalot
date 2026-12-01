@@ -10,6 +10,7 @@ using System.Threading.Tasks;
 using System.Windows.Threading;
 using SwissTechKnife.Sdk;
 using Cachalot.Module;
+using Cachalot.Module.Backend;
 using Cachalot.Module.Bridge;
 using Cachalot.Module.Downloads;
 using Cachalot.Module.Native;
@@ -49,9 +50,13 @@ namespace Cachalot.Tests
             Run("bridge: auth, origin and CORS", () => BridgeAsync().GetAwaiter().GetResult());
             Run("chrome: developer mode and unpacked extension", ChromeDetection);
             Run("extension: mirror, pairing and build files", ExtensionInstall);
+            Run("python: helper processes never hang", ProcessRunnerNeverHangs);
+            Run("python: locator skips aliases, reads versions", LocatorCandidates);
+            Run("python: runtime download checks the hash", () => RuntimeDownloadHashAsync().GetAwaiter().GetResult());
 
             if (args.Contains("--integration"))
             {
+                Run("integration: own Python runtime from scratch", () => PrivateRuntimeFromScratchAsync().GetAwaiter().GetResult());
                 RunOnDispatcher("integration: module + real backend", IntegrationAsync);
             }
 
@@ -623,6 +628,82 @@ namespace Cachalot.Tests
 
             installer.WritePairing("WXYZ6789");
             True(File.ReadAllText(Path.Combine(target, ExtensionInstaller.PairingFile)).Contains("WXYZ6789"), "new code written");
+        }
+
+        // ── python runtime ──
+
+        private static void ProcessRunnerNeverHangs()
+        {
+            // A prompt waiting on stdin gets EOF instead of blocking (py.exe / install manager asking y/N).
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            ProcessRunner.Result prompt = ProcessRunner.Run("cmd.exe", "/c set /p answer=Install? & echo after", TimeSpan.FromSeconds(20));
+            True(!prompt.TimedOut && watch.Elapsed < TimeSpan.FromSeconds(10), "prompt answered by EOF");
+            True(prompt.Output.Contains("after"), "output captured");
+
+            watch.Restart();
+            ProcessRunner.Result stuck = ProcessRunner.Run("ping.exe", "-n 30 127.0.0.1", TimeSpan.FromSeconds(2));
+            True(stuck.TimedOut && !stuck.Ok, "stuck process reported as timed out");
+            True(watch.Elapsed < TimeSpan.FromSeconds(12), "stuck process killed near the timeout");
+
+            ProcessRunner.Result missing = ProcessRunner.Run(@"C:\nope\python.exe", "-V", TimeSpan.FromSeconds(5));
+            True(!missing.Ok && !missing.TimedOut, "missing executable is a plain failure");
+        }
+
+        private static void LocatorCandidates()
+        {
+            True(PythonLocator.IsAlias(@"C:\Users\x\AppData\Local\Microsoft\WindowsApps\python.exe"), "WindowsApps is an alias");
+            True(PythonLocator.Candidates().All(c => !PythonLocator.IsAlias(c) && File.Exists(c)), "candidates are real files, no aliases");
+            Equal(314, PythonLocator.VersionOf("3.14-64"));
+            Equal(313, PythonLocator.VersionOf("Python313"));
+            Equal(315, PythonLocator.VersionOf("pythoncore-3.15-64"));
+            Equal(0, PythonLocator.VersionOf("PythonCore"));
+            True(PrivateRuntime.PthContents().Contains("import site") && PrivateRuntime.PthContents().Contains(@"Lib\site-packages"),
+                "._pth enables site-packages");
+        }
+
+        private static async Task RuntimeDownloadHashAsync()
+        {
+            string dir = TempDir();
+            string target = Path.Combine(dir, "python.zip");
+            using (var server = new RangeServer(64 * 1024, int.MaxValue))
+            {
+                string reason = null;
+                try
+                {
+                    await PrivateRuntime.DownloadAsync(server.Url("python.zip"), target, new string('0', 64), p => { }, l => { }, CancellationToken.None);
+                }
+                catch (InvalidOperationException error)
+                {
+                    reason = error.Message;
+                }
+                True(reason != null && reason.Contains("corrompido"), "wrong hash rejected");
+                True(!File.Exists(target) && !File.Exists(target + ".partial"), "nothing left behind");
+            }
+            string unreachable = null;
+            try
+            {
+                await PrivateRuntime.DownloadAsync("http://127.0.0.1:1/x.zip", target, new string('0', 64), p => { }, l => { }, CancellationToken.None);
+            }
+            catch (InvalidOperationException error)
+            {
+                unreachable = error.Message;
+            }
+            True(unreachable != null && unreachable.StartsWith("Sem acesso"), "offline gives a readable reason");
+        }
+
+        private static async Task PrivateRuntimeFromScratchAsync()
+        {
+            string dir = TempDir();
+            var runtime = new PrivateRuntime(dir);
+            True(!runtime.IsReady, "starts empty");
+            var steps = new List<string>();
+            string python = await runtime.EnsureAsync(steps.Add, l => { }, CancellationToken.None);
+            True(runtime.IsReady && File.Exists(python), "runtime ready");
+            True(steps.Any(s => s.StartsWith("Baixando o Python")) && steps.Any(s => s.StartsWith("Instalando o yt-dlp")), "progress reported");
+            ProcessRunner.Result check = ProcessRunner.Run(python, PythonLocator.ReadyCheck, TimeSpan.FromSeconds(60));
+            True(check.Ok, "websockets + yt-dlp import");
+            True(!Directory.EnumerateFiles(Path.Combine(dir, "python", "downloads")).Any(), "downloads cleaned up");
+            try { Directory.Delete(dir, true); } catch (IOException) { }
         }
 
         // ── tiny harness ──

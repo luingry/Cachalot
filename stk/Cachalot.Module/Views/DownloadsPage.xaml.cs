@@ -71,6 +71,13 @@ namespace Cachalot.Module.Views
             service.Active.CollectionChanged += OnListsChanged;
             service.Completed.CollectionChanged += OnListsChanged;
             service.BackendStateChanged += ApplyBackendState;
+            service.Backend.ProgressChanged += _ => Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (_service.Backend.State == BackendState.Preparing)
+                {
+                    ApplyProgress();
+                }
+            }));
             foreach (DownloadItem item in service.Active)
             {
                 item.PropertyChanged += OnItemChanged;
@@ -174,7 +181,7 @@ namespace Cachalot.Module.Views
                     UrlInput.Clear();
                     SetShown(ClipboardBar, false);
                 }
-                else if (_service.Backend.State != BackendState.NoPython && _service.Backend.State != BackendState.Failed)
+                else if (_service.Backend.State != BackendState.Failed)
                 {
                     _context.Notify("O Cachalot não respondeu. Tente de novo.", NotificationKind.Warning);
                 }
@@ -524,8 +531,8 @@ namespace Cachalot.Module.Views
                 case BackendState.Starting:
                     label = "Iniciando"; soft = "Brush.Info.Soft"; strong = "Brush.Info";
                     break;
-                case BackendState.NoPython:
-                    label = "Python ausente"; soft = "Brush.Danger.Soft"; strong = "Brush.Danger";
+                case BackendState.Preparing:
+                    label = "Preparando"; soft = "Brush.Info.Soft"; strong = "Brush.Info";
                     break;
                 case BackendState.Failed:
                     label = "Com erro"; soft = "Brush.Danger.Soft"; strong = "Brush.Danger";
@@ -541,17 +548,18 @@ namespace Cachalot.Module.Views
                 ? "O Cachalot inicia sozinho no próximo download e se fecha após alguns minutos sem uso."
                 : null;
 
-            if (state == BackendState.NoPython)
+            SetShown(Preparing, state == BackendState.Preparing);
+            if (state == BackendState.Preparing)
             {
-                ProblemTitle.Text = "O Cachalot precisa do Python 3";
-                ProblemText.Text = "Instale o Python 3 em python.org (marque \"Add python.exe to PATH\") e tente de novo. As dependências (yt-dlp) são instaladas sozinhas no primeiro uso.";
-                LogButton.Visibility = Visibility.Collapsed;
-                SetShown(Problem, true);
+                ApplyProgress();
             }
-            else if (state == BackendState.Failed)
+            if (state == BackendState.Failed)
             {
-                ProblemTitle.Text = "O Cachalot parou com um erro";
-                ProblemText.Text = LastLine(_service.Backend.LastError);
+                string preparing = _service.Backend.PreparationError;
+                ProblemTitle.Text = preparing != null ? "Não deu para preparar o Cachalot" : "O Cachalot parou com um erro";
+                ProblemText.Text = preparing != null
+                    ? preparing + " Confira a internet (ou o antivírus/proxy) e clique em Tentar de novo: o que já baixou é aproveitado."
+                    : LastLine(_service.Backend.LastError);
                 LogButton.Visibility = Visibility.Visible;
                 SetShown(Problem, true);
             }
@@ -564,6 +572,13 @@ namespace Cachalot.Module.Views
             {
                 Fade(StatusChip);
             }
+        }
+
+        private void ApplyProgress()
+        {
+            string progress = _service.Backend.Progress;
+            PreparingText.Text = (string.IsNullOrEmpty(progress) ? "Começando…" : progress)
+                + " O Cachalot baixa o próprio Python e o yt-dlp (cerca de 40 MB), só desta vez.";
         }
 
         private static string LastLine(string text)

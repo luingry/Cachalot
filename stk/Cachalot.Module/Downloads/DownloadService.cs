@@ -673,7 +673,7 @@ namespace Cachalot.Module.Downloads
             {
                 _ = Backend.SendAsync(new Dictionary<string, object> { ["acao"] = "configurar", ["config"] = Prefs.ToBackendConfig() });
             }
-            else if (state == BackendState.Stopped || state == BackendState.Failed || state == BackendState.NoPython)
+            else if (state == BackendState.Stopped || state == BackendState.Failed)
             {
                 foreach (DownloadItem item in Active.Where(i => !i.IsPaused).ToList())
                 {

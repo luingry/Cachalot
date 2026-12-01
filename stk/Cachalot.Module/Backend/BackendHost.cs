@@ -20,8 +20,8 @@ namespace Cachalot.Module.Backend
         Stopped,
         Starting,
         Ready,
-        /// <summary>No Python 3 found on this machine.</summary>
-        NoPython,
+        /// <summary>First run: downloading and installing Cachalot's own Python and yt-dlp (see <see cref="BackendHost.Progress"/>).</summary>
+        Preparing,
         /// <summary>The backend exited with an error or never accepted a connection.</summary>
         Failed,
     }
@@ -35,6 +35,7 @@ namespace Cachalot.Module.Backend
     {
         private static readonly TimeSpan ConnectTimeout = TimeSpan.FromMinutes(3); // first run installs yt-dlp
         private static readonly TimeSpan ReadyTimeout = TimeSpan.FromMinutes(3);
+        private static readonly TimeSpan PrepareTimeout = TimeSpan.FromMinutes(30);
         private const int IdleSeconds = 180;
 
         private readonly object _gate = new object();
@@ -52,6 +53,8 @@ namespace Cachalot.Module.Backend
         private TaskCompletionSource<bool> _ready = NewReadySignal();
         private BackendState _state = BackendState.Stopped;
         private string _pythonPath;
+        private string _progress = string.Empty;
+        private CancellationTokenSource _prepare;
         private StreamWriter _logWriter;
         private bool _disposed;
 
@@ -65,6 +68,15 @@ namespace Cachalot.Module.Backend
 
         public event Action<BackendState> StateChanged;
 
+        /// <summary>Raised while <see cref="BackendState.Preparing"/> with a short status line.</summary>
+        public event Action<string> ProgressChanged;
+
+        /// <summary>Current preparation step ("Baixando o Python… 40%").</summary>
+        public string Progress
+        {
+            get { lock (_gate) return _progress; }
+        }
+
         /// <summary>A decoded message from the backend (<c>tipo</c> + payload).</summary>
         public event Action<Dictionary<string, object>> MessageReceived;
 
@@ -76,12 +88,15 @@ namespace Cachalot.Module.Backend
         /// <summary>Last lines the backend printed (shown when it fails).</summary>
         public string LastError { get; private set; }
 
+        /// <summary>Why preparing the Python runtime failed (readable, Portuguese); null when it did not.</summary>
+        public string PreparationError { get; private set; }
+
         /// <summary>Starts the backend in the background if it is not running; returns at once.</summary>
         public void EnsureStarted()
         {
             lock (_gate)
             {
-                if (_disposed || _state == BackendState.Starting || _state == BackendState.Ready)
+                if (_disposed || _state == BackendState.Starting || _state == BackendState.Preparing || _state == BackendState.Ready)
                 {
                     return;
                 }
@@ -94,10 +109,7 @@ namespace Cachalot.Module.Backend
         public async Task<bool> SendAsync(Dictionary<string, object> message)
         {
             EnsureStarted();
-            Task<bool> ready;
-            lock (_gate) ready = _ready.Task;
-            Task finished = await Task.WhenAny(ready, Task.Delay(ReadyTimeout)).ConfigureAwait(false);
-            if (finished != ready || !ready.Result)
+            if (!await WaitReadyAsync().ConfigureAwait(false))
             {
                 return false;
             }
@@ -131,14 +143,44 @@ namespace Cachalot.Module.Backend
             }
         }
 
+        /// <summary>
+        /// Waits for the backend to accept commands. The first run's preparation (download + pip) does not count
+        /// against <see cref="ReadyTimeout"/>, so a slow connection is not reported as "did not respond".
+        /// </summary>
+        private async Task<bool> WaitReadyAsync()
+        {
+            DateTime giveUp = DateTime.UtcNow + PrepareTimeout;
+            while (true)
+            {
+                Task<bool> ready;
+                lock (_gate) ready = _ready.Task;
+                Task finished = await Task.WhenAny(ready, Task.Delay(ReadyTimeout)).ConfigureAwait(false);
+                if (finished == ready && ready.Result)
+                {
+                    return true;
+                }
+                BackendState now = State;
+                bool stillComing = finished == ready
+                    ? now == BackendState.Starting || now == BackendState.Preparing
+                    : now == BackendState.Preparing;
+                if (!stillComing || DateTime.UtcNow > giveUp)
+                {
+                    return false;
+                }
+            }
+        }
+
         /// <summary>Stops the backend and every process it started (downloads in progress are interrupted).</summary>
         public void Stop()
         {
             Process process;
             JobObject job;
             CancellationTokenSource session;
+            CancellationTokenSource prepare;
             lock (_gate)
             {
+                prepare = _prepare;
+                _prepare = null;
                 process = _process;
                 job = _job;
                 session = _session;
@@ -148,12 +190,10 @@ namespace Cachalot.Module.Backend
                 _socket = null;
                 _ready.TrySetResult(false);
                 _ready = NewReadySignal();
-                if (_state != BackendState.NoPython)
-                {
-                    SetStateLocked(BackendState.Stopped);
-                }
+                SetStateLocked(BackendState.Stopped);
             }
 
+            try { prepare?.Cancel(); } catch (ObjectDisposedException) { }
             session?.Cancel();
             if (process != null)
             {
@@ -199,23 +239,21 @@ namespace Cachalot.Module.Backend
                     return;
                 }
 
+                Directory.CreateDirectory(_dataDirectory);
+                OpenLog();
                 if (_pythonPath == null || !File.Exists(_pythonPath))
                 {
-                    _pythonPath = PythonLocator.Find();
-                }
-                if (_pythonPath == null)
-                {
-                    _log.Warn("Python 3 not found.");
-                    lock (_gate) SetStateLocked(BackendState.NoPython);
-                    lock (_gate) _ready.TrySetResult(false);
-                    return;
+                    _pythonPath = await ResolvePythonAsync().ConfigureAwait(false);
+                    if (_pythonPath == null)
+                    {
+                        return; // stopped meanwhile, or Fail() already reported why
+                    }
                 }
 
                 int port = FreePort();
-                Directory.CreateDirectory(_dataDirectory);
-                OpenLog();
 
-                var start = new ProcessStartInfo(_pythonPath, "-u \"" + script + "\"")
+                // -B/-u/-X utf8 instead of PYTHON* variables: the embeddable runtime (._pth) ignores those.
+                var start = new ProcessStartInfo(_pythonPath, "-B -u -X utf8 \"" + script + "\"")
                 {
                     UseShellExecute = false,
                     CreateNoWindow = true,
@@ -235,6 +273,7 @@ namespace Cachalot.Module.Backend
                 start.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
                 start.EnvironmentVariables["PYTHONDONTWRITEBYTECODE"] = "1";
                 start.EnvironmentVariables["PYTHONUNBUFFERED"] = "1";
+                start.EnvironmentVariables["PIP_NO_INPUT"] = "1";
 
                 var process = new Process { StartInfo = start, EnableRaisingEvents = true };
                 process.OutputDataReceived += (s, e) => OnOutput(e.Data);
@@ -268,6 +307,102 @@ namespace Cachalot.Module.Backend
                 _log.Error("Could not start the Cachalot backend.", error);
                 Fail(error.Message);
             }
+        }
+
+        /// <summary>
+        /// Cachalot's own runtime when it is ready, else a Python the user already has with the backend's packages,
+        /// else the own runtime, downloaded and installed now (first run). Null when stopped meanwhile or when
+        /// preparing failed (Fail() reports why).
+        /// </summary>
+        private async Task<string> ResolvePythonAsync()
+        {
+            var runtime = new PrivateRuntime(_dataDirectory);
+            if (runtime.IsReady)
+            {
+                return runtime.PythonExe;
+            }
+            // CACHALOT_OWN_PYTHON=1 skips the user's Python (support, and tests that mimic a clean machine).
+            string existing = Environment.GetEnvironmentVariable("CACHALOT_OWN_PYTHON") == "1"
+                ? null
+                : await Task.Run(() => PythonLocator.FindReady(OnOutput)).ConfigureAwait(false);
+            if (existing != null)
+            {
+                return existing;
+            }
+
+            var prepare = new CancellationTokenSource(PrepareTimeout);
+            lock (_gate)
+            {
+                if (_disposed || _state != BackendState.Starting)
+                {
+                    prepare.Dispose();
+                    return null;
+                }
+                _prepare = prepare;
+                _progress = string.Empty;
+                PreparationError = null;
+                SetStateLocked(BackendState.Preparing);
+            }
+            _log.Info("Preparing Cachalot's own Python runtime in " + runtime.Directory);
+            try
+            {
+                string python = await runtime.EnsureAsync(SetProgress, OnOutput, prepare.Token).ConfigureAwait(false);
+                lock (_gate)
+                {
+                    if (!ReferenceEquals(_prepare, prepare))
+                    {
+                        return null; // Stop() ran meanwhile
+                    }
+                    _prepare = null;
+                    SetStateLocked(BackendState.Starting);
+                }
+                return python;
+            }
+            catch (Exception error)
+            {
+                bool stopped;
+                lock (_gate)
+                {
+                    stopped = !ReferenceEquals(_prepare, prepare);
+                    if (!stopped)
+                    {
+                        _prepare = null;
+                    }
+                }
+                if (stopped)
+                {
+                    return null;
+                }
+                string reason = error is OperationCanceledException
+                    ? "A preparação do Cachalot passou do tempo (internet lenta ou bloqueada?)."
+                    : error is InvalidOperationException ? error.Message : "Não deu para preparar o Cachalot: " + error.Message;
+                _log.Error("Could not prepare the Python runtime.", error);
+                PreparationError = reason;
+                Fail(reason);
+                CloseLog();
+                return null;
+            }
+            finally
+            {
+                prepare.Dispose();
+            }
+        }
+
+        private void SetProgress(string text)
+        {
+            lock (_gate)
+            {
+                if (_progress == text)
+                {
+                    return;
+                }
+                _progress = text;
+            }
+            Task.Run(() =>
+            {
+                try { ProgressChanged?.Invoke(text); }
+                catch (Exception error) { _log.Error("Cachalot progress handler failed.", error); }
+            });
         }
 
         private async Task ConnectAsync(Process process, int port, CancellationToken token)
@@ -416,6 +551,10 @@ namespace Cachalot.Module.Backend
 
         private void Fail(string reason)
         {
+            if (reason != PreparationError)
+            {
+                PreparationError = null;
+            }
             string tail;
             lock (_recentOutput) tail = string.Join(Environment.NewLine, _recentOutput);
             LastError = string.IsNullOrWhiteSpace(tail) ? reason : reason + Environment.NewLine + tail;

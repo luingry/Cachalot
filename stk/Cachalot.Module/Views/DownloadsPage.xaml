@@ -202,7 +202,18 @@
                                 Margin="12,0,0,0" VerticalAlignment="Center" Click="OnAdd" ToolTip="Baixar (Ctrl+Enter)" />
                     </Grid>
 
-                    <!-- Backend problems (no Python, crash). -->
+                    <!-- First run: Cachalot downloads its own Python and yt-dlp. -->
+                    <Border x:Name="Preparing" Margin="0,16,0,0" Padding="16,12" CornerRadius="{StaticResource Radius.Md}"
+                            Background="{StaticResource Brush.Info.Soft}" Visibility="Collapsed">
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource Text.BodyStrong}" Foreground="{StaticResource Brush.Info}"
+                                       Text="Preparando o Cachalot pela primeira vez" />
+                            <TextBlock x:Name="PreparingText" Style="{StaticResource Text.Caption}" Margin="0,4,0,0" TextWrapping="Wrap" />
+                            <ProgressBar Margin="0,10,0,0" IsIndeterminate="True" />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Backend problems (preparing failed, crash). -->
                     <Border x:Name="Problem" Margin="0,16,0,0" Padding="16,12" CornerRadius="{StaticResource Radius.Md}"
                             Background="{StaticResource Brush.Danger.Soft}" Visibility="Collapsed">
                         <Grid>
