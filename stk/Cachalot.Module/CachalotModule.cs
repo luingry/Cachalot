@@ -184,6 +184,11 @@ namespace Cachalot.Module
 
         internal LocalBridge Bridge => _bridge;
 
+        private LocalTransient _localTransient;
+
+        /// <summary>Transient mode on a file of this PC (Cachalot page button and the extension's popup button).</summary>
+        internal LocalTransient LocalTransient => _localTransient ?? (_localTransient = new LocalTransient(_context, () => Service, () => _bridge));
+
         internal bool HotKeyActive => _hotKey?.IsRegistered == true;
 
         /// <summary>Folder that Chrome loads the unpacked extension from (stable across module updates).</summary>
@@ -217,7 +222,8 @@ namespace Cachalot.Module
             }
             if (_prefs.BridgeEnabled && _bridge == null)
             {
-                var transient = new TransientBridge(_context, () => Service);
+                var transient = new TransientBridge(_context, () => Service,
+                    () => _context.Dispatcher.BeginInvoke(new Action(() => _ = LocalTransient.StartAsync(null))));
                 _bridge = new LocalBridge(() => _prefs.BridgeCode, _context.ModuleVersion?.ToString(3) ?? "0.0.0", _context.Log)
                 {
                     TransientRequested = transient.HandleAsync,

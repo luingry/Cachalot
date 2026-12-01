@@ -48,6 +48,10 @@ mais nova).
     *Falhou*). Com o ponteiro em cima, enquanto baixa ele vira **Cancelar** (vermelho) e, depois de
     baixado, **Baixar** de novo; quando termina, um botão de **pasta** à esquerda dele abre o Explorer
     com o arquivo selecionado;
+  - **Modo transiente com um arquivo do PC** (ícone de arquivo com waveform no topo do popup, ao lado de
+    **Abrir o Cachalot**, ou o mesmo botão no cartão *Novo download* do Cachalot): o Cachalot abre o seletor de
+    arquivos do Windows e, escolhido o áudio (ou vídeo), o modo transiente abre numa aba do Chrome, com tudo o que o
+    cartão do popup tem; as seções vão para a pasta de downloads;
   - **Modo transiente** (ícone de waveform à direita do **Baixar** de cada mídia e, no YouTube e em sites de
     música, ao lado do **Só áudio**): o cartão vira a waveform do áudio, com **play/pause** e o título no canto
     superior esquerdo e, no direito, desfazer/refazer e **Baixar todos**. O play toca a seleção (ou a música inteira),

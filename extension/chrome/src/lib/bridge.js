@@ -6,7 +6,7 @@ export const LAST_PORT = 47830;
 export const PING_TIMEOUT_MS = 1500;
 export const REQUEST_TIMEOUT_MS = 15000;
 /** Transient mode: preparing may start the backend, exporting cuts every section with ffmpeg. */
-export const TRANSIENT_TIMEOUTS_MS = Object.freeze({ prepare: 100000, status: 25000, pcm: 60000, export: 320000, open: 15000, format: 5000 });
+export const TRANSIENT_TIMEOUTS_MS = Object.freeze({ prepare: 100000, status: 25000, pcm: 60000, export: 320000, open: 15000, format: 5000, pick: 10000 });
 
 export const STORAGE_KEYS = Object.freeze({
   code: "pairingCode",
@@ -263,7 +263,7 @@ export function createBridgeClient({
   }
 
   /**
-   * POST /transient/<op> (prepare, status, export, open, format): transient mode. Resolves to { ok: true, ...answer } or
+   * POST /transient/<op> (prepare, status, export, open, format, pick): transient mode. Resolves to { ok: true, ...answer } or
    * { ok: false, error, message } — "http" 422 carries the backend's own message (pt-BR) in message.
    */
   async function transient(op, body = {}) {

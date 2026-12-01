@@ -102,6 +102,25 @@ def carregar(tid: str, url: str, pasta: str) -> Trabalho | None:
     return t
 
 
+def recarregar(tid: str, raiz: str) -> Trabalho | None:
+    """Trabalho pronto no cache só pelo id (o Cachalot reiniciou e a extensão ainda tem o editor aberto), ou None."""
+    if not re.fullmatch(r"[0-9a-f]{12}", str(tid or "")):
+        return None
+    pasta = os.path.join(raiz, tid)
+    try:
+        with open(os.path.join(pasta, "info.json"), encoding="utf-8") as f:
+            url = json.load(f).get("url") or ""
+    except (OSError, ValueError, AttributeError):
+        return None
+    return carregar(tid, url, pasta) if url and chave(url) == tid else None
+
+
+def chave_arquivo(caminho: str) -> str:
+    """'arquivo:<caminho>|<tamanho>|<data>': o mesmo arquivo reaproveita o cache; se mudar, é analisado de novo."""
+    st = os.stat(caminho)
+    return f"arquivo:{os.path.normcase(os.path.abspath(caminho))}|{st.st_size}|{int(st.st_mtime)}"
+
+
 def podar_cache(raiz: str, manter: int = MANTER_NO_CACHE, em_uso: set[str] | None = None) -> None:
     """Apaga as pastas mais antigas do cache, nunca as dos trabalhos em andamento."""
     try:

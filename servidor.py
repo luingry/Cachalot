@@ -2019,6 +2019,8 @@ async def tratar_transiente(ws, dados: dict) -> None:
     try:
         if op == "preparar":
             resposta = await _transiente_preparar(dados)
+        elif op == "preparar_arquivo":
+            resposta = await _transiente_preparar_arquivo(dados)
         elif op == "estado":
             resposta = _transiente_estado(dados.get("id"))
         elif op == "exportar":
@@ -2069,6 +2071,48 @@ async def _transiente_preparar(dados: dict) -> dict:
     return {"ok": True, **trabalho.publico()}
 
 
+async def _transiente_preparar_arquivo(dados: dict) -> dict:
+    """Um arquivo de áudio (ou vídeo) do próprio PC, escolhido no Cachalot: sem download, só a análise."""
+    arquivo = str(dados.get("arquivo") or "").strip()
+    if not arquivo or not os.path.isfile(arquivo):
+        return {"ok": False, "erro": "Arquivo não encontrado."}
+    arquivo = os.path.abspath(arquivo)
+    origem = transientes.chave_arquivo(arquivo)
+    tid = transientes.chave(origem)
+    atual = _transientes.get(tid)
+    if atual and atual.estado != "erro":
+        return {"ok": True, **atual.publico()}
+    raiz = transientes.pasta_raiz(PASTA_DADOS)
+    pasta = os.path.join(raiz, tid)
+    pronto = transientes.carregar(tid, origem, pasta)
+    if pronto:
+        _transientes[tid] = pronto
+        return {"ok": True, **pronto.publico()}
+    em_uso = {t for t, tr in _transientes.items() if tr.estado in ("baixando", "decodificando")} | {tid}
+    transientes.podar_cache(raiz, em_uso=em_uso)
+    shutil.rmtree(pasta, ignore_errors=True)  # só o cache (PCM e info.json): o arquivo do usuário fica fora dela
+    os.makedirs(pasta, exist_ok=True)
+    titulo = str(dados.get("titulo") or "").strip() or transientes.titulo_de(os.path.basename(arquivo))
+    trabalho = transientes.Trabalho(tid, origem, pasta, titulo)
+    trabalho.arquivo = arquivo
+    trabalho.estado, trabalho.fase, trabalho.progresso = "decodificando", "Analisando o áudio", 100.0
+    _transientes[tid] = trabalho
+    asyncio.create_task(_transiente_decodificar(trabalho))
+    return {"ok": True, **trabalho.publico()}
+
+
+async def _transiente_decodificar(t: transientes.Trabalho) -> None:
+    try:
+        t.duracao = await asyncio.get_running_loop().run_in_executor(
+            None, transientes.decodificar, dependencias.ffmpeg(), t.arquivo, t.pcm)
+        t.salvar()
+        t.estado, t.fase = "pronto", ""
+    except Exception as e:
+        t.estado, t.fase = "erro", ""
+        t.erro = str(e) or "Não foi possível ler o áudio desse arquivo."
+        print(f"[transiente] {t.arquivo}: {t.erro[:300]}")
+
+
 async def _transiente_acompanhar(t: transientes.Trabalho) -> None:
     """Segue o download oculto até o fim e decodifica o áudio para a análise."""
     dl_id = t.dl_id
@@ -2115,6 +2159,11 @@ async def _transiente_acompanhar(t: transientes.Trabalho) -> None:
 
 def _transiente_estado(tid) -> dict:
     t = _transientes.get(str(tid or ""))
+    if not t:
+        # reiniciou: um áudio já pronto no cache volta sozinho (o arquivo local não tem como ser pedido de novo)
+        t = transientes.recarregar(str(tid or ""), transientes.pasta_raiz(PASTA_DADOS))
+        if t:
+            _transientes[t.id] = t
     if not t:
         return {"ok": False, "erro": "não encontrado"}
     return {"ok": True, **t.publico()}

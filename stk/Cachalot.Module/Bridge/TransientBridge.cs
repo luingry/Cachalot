@@ -22,12 +22,15 @@ namespace Cachalot.Module.Bridge
 
         private readonly IModuleContext _context;
         private readonly Func<DownloadService> _service;
+        private readonly Action _pickFile;
         private readonly Dictionary<string, string> _exported = new Dictionary<string, string>(); // job id -> last file or folder written
 
-        public TransientBridge(IModuleContext context, Func<DownloadService> service)
+        /// <param name="pickFile">Starts transient mode on a file of this PC (the Windows picker, then the editor in a Chrome tab); must not block.</param>
+        public TransientBridge(IModuleContext context, Func<DownloadService> service, Action pickFile = null)
         {
             _context = context;
             _service = service;
+            _pickFile = pickFile;
         }
 
         public async Task<BridgeReply> HandleAsync(string op, Dictionary<string, object> body)
@@ -42,6 +45,14 @@ namespace Cachalot.Module.Bridge
                     return Answer(await AskAsync(service, "estado", new Dictionary<string, object> { ["id"] = id }, StatusTimeout).ConfigureAwait(false));
                 case "export":
                     return await ExportAsync(service, id, body).ConfigureAwait(false);
+                case "pick":
+                    // answered at once: the popup closes when the picker takes the focus, so Cachalot opens the editor itself
+                    if (_pickFile == null)
+                    {
+                        return NotFound();
+                    }
+                    _pickFile();
+                    return Ok(new Dictionary<string, object>());
                 case "format":
                     // the remembered section format ("" = ask); the module's settings change or clear it
                     string format = await OnUi(() => TransientFormats.Normalize(service.Prefs.TransientFormat)).ConfigureAwait(false);

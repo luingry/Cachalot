@@ -1,7 +1,7 @@
 // Mock of Cachalot's local bridge for the end-to-end test.
 //   node mock_bridge.mjs --port 47821 --code ABCD2345 [--version 9.9.9]
 // Implements GET /ping, GET /downloads, POST /download, POST /cookies, POST /open-folder, POST /show, POST /cancel,
-// POST /transient/{prepare,status,pcm,export,open,format}, plus test controls:
+// POST /transient/{prepare,status,pcm,export,open,format,pick}, GET /transient/editor, plus test controls:
 //   GET /__log (received requests), POST /__reset, POST /__mode {"revoked":bool, "transientFormat":""|"mp3"|...}
 
 import http from "node:http";
@@ -21,7 +21,8 @@ let transientFormat = ""; // the module's remembered section format ("" = ask)
 // Transient mode: one job per URL; "downloads" for ~1.2 s, then serves a drum loop
 // (120 BPM, 8 bars after 0.37 s of quiet) as mono PCM s16le at 22 050 Hz.
 const RATE = 22050;
-const jobs = new Map(); // id -> { url, at, title }
+const jobs = new Map(); // id -> { url, at, title, readyTitle }
+const LOCAL_JOB = "0a1b2c3d4e5f"; // the job "picked" through POST /transient/pick (a file of the PC)
 function drumLoop() {
   const bpm = 120;
   const beat = 60 / bpm;
@@ -58,7 +59,7 @@ function jobState(id) {
   const job = jobs.get(id);
   const t = (Date.now() - job.at) / 1000;
   if (t < 1.2) return { ok: true, id, state: "baixando", progress: Math.round((t / 1.2) * 100), phase: "", title: job.title };
-  return { ok: true, id, state: "pronto", progress: 100, title: "Loop de teste", duration: LOOP.length / 2 / RATE, rate: RATE, bytes: LOOP.length };
+  return { ok: true, id, state: "pronto", progress: 100, title: job.readyTitle || "Loop de teste", duration: LOOP.length / 2 / RATE, rate: RATE, bytes: LOOP.length };
 }
 const log = [];
 const queue = new Map(); // url -> when it was sent
@@ -98,6 +99,13 @@ const server = http.createServer(async (req, res) => {
     revoked = Boolean(body?.revoked);
     if (typeof body?.transientFormat === "string") transientFormat = body.transientFormat;
     return send(res, 200, { ok: true, revoked });
+  }
+  // Transient mode on a file of the PC: the page Chrome opens (the extension swaps it for its editor).
+  if (url.pathname === "/transient/editor" && req.method === "GET") {
+    log.push({ method: req.method, path: url.pathname + url.search, body: null });
+    const html = "<!doctype html><title>Cachalot</title><p>Abrindo o modo transiente…</p>";
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Content-Length": Buffer.byteLength(html) });
+    return res.end(html);
   }
   // The queue (not logged: the popup polls it). Each sent URL waits 1 s, downloads for 3 s, then is done.
   if (url.pathname === "/downloads" && req.method === "GET") {
@@ -155,6 +163,11 @@ const server = http.createServer(async (req, res) => {
     if (!authorized) return send(res, 401, { error: "unauthorized" });
     const op = url.pathname.slice("/transient/".length);
     if (op === "format") return send(res, 200, { ok: true, format: transientFormat });
+    if (op === "pick") {
+      // the real module shows the Windows picker and opens Chrome on /transient/editor; here the job is ready at once
+      jobs.set(LOCAL_JOB, { url: "arquivo:C:/musicas/faixa.wav", at: Date.now() - 5000, title: "faixa", readyTitle: "Faixa local" });
+      return send(res, 200, { ok: true });
+    }
     if (op === "prepare") {
       if (!/^https?:/.test(body?.url || "")) return send(res, 400, { error: "url is required" });
       const id = `job-${Buffer.from(body.url).toString("hex").slice(-10)}`;

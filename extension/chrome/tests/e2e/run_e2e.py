@@ -417,6 +417,7 @@ def _scenario(ctx, checks, screens, work, clip_size, song_size, cert, mock, page
 
         if only == "transient":
             _transient(c, popup, open_popup, row_css, AUDIO, count, wait_request, shot)
+            _local_file(c, ctx, ext_id, popup_url, watch, count, wait_request, shot)
         relevant = [e for e in page_errors if "favicon" not in e and "ERR_CONNECTION_REFUSED" not in e]
         c("no errors in extension pages", not relevant, "; ".join(relevant[:5]))
         return
@@ -676,6 +677,7 @@ def _scenario(ctx, checks, screens, work, clip_size, song_size, cert, mock, page
 
     # 5b. Transient mode: the waveform icon right of "Baixar" turns the card into its waveform.
     _transient(c, popup, open_popup, row_css, AUDIO, count, wait_request, shot)
+    _local_file(c, ctx, ext_id, popup_url, watch, count, wait_request, shot)
 
     # 6. Context menu and keyboard shortcut (handlers invoked directly: native
     # menus cannot be clicked from automation).
@@ -1473,6 +1475,60 @@ def _transient(c, popup, open_popup, row_css, AUDIO, count, wait_request, shot):
     open_popup()
     c("transient: once closed it stays closed", popup.locator(".transient").count() == 0)
     popup.set_viewport_size({"width": 360, "height": 640})
+
+
+def _local_file(c, ctx, ext_id, popup_url, watch, count, wait_request, shot):
+    """Transient mode on a file of the PC: the header button asks Cachalot to pick one, the editor opens in a tab."""
+    pop = watch(ctx.new_page())  # its own page: the popup closes itself once Cachalot has the request
+    pop.set_viewport_size({"width": 360, "height": 640})
+    pop.goto(popup_url)
+    pop.wait_for_selector("body[data-ready='1']", timeout=15000)
+    pop.wait_for_function("() => !document.getElementById('transientFile').disabled", timeout=15000)
+    c("local file: a button left of 'Abrir o Cachalot' in the header",
+      pop.eval_on_selector("#transientFile", "b => b.nextElementSibling?.id === 'showCachalot' && !!b.closest('.top-tools')"))
+    n = count("/transient/pick")
+    pop.click("#transientFile")
+    c("local file: the button asks Cachalot for the Windows picker", wait_request("/transient/pick", n) is not None)
+    try:
+        pop.wait_for_event("close", timeout=3000)
+        closed = True
+    except Exception:
+        closed = pop.is_closed()
+    c("local file: the popup closes (the picker takes the focus)", closed)
+    if not pop.is_closed():
+        pop.close()
+
+    # what the module does after the pick: Chrome on the bridge's editor page; the extension swaps it for its editor
+    tab = watch(ctx.new_page())
+    tab.set_viewport_size({"width": 1100, "height": 800})
+    target = f"chrome-extension://{ext_id}/pages/transient.html?id=0a1b2c3d4e5f"
+    try:
+        tab.goto(f"http://127.0.0.1:{BRIDGE_PORT}/transient/editor?id=0a1b2c3d4e5f")
+    except Exception:
+        pass  # the redirect may abort the first navigation
+    try:
+        tab.wait_for_url(target, timeout=10000)
+    except Exception:
+        pass
+    c("local file: the bridge's editor page becomes the extension's editor", tab.url == target, tab.url)
+    if tab.url != target:
+        tab.close()
+        return
+    tab.wait_for_selector(".transient.is-ready", timeout=20000)
+    c("local file: the waveform of the file, with the title Cachalot gave",
+      tab.locator(".tr-title").inner_text() == "Faixa local" and tab.locator(".tr-canvas").count() == 1,
+      tab.locator(".tr-title").inner_text())
+    c("local file: the tab is named after the song", "Faixa local" in tab.title(), tab.title())
+    c("local file: the editor uses the tab's width", tab.eval_on_selector(".tr-canvas", "e => e.getBoundingClientRect().width") > 900)
+    shot(tab, "05z-transient-local-file.png")
+    tab.click(".tr-close")
+    try:
+        tab.wait_for_event("close", timeout=3000)
+    except Exception:
+        pass
+    c("local file: leaving transient mode closes the tab", tab.is_closed())
+    if not tab.is_closed():
+        tab.close()
 
 
 def _transient_tools(c, popup, ds, dividers_now, pick_grid, det):

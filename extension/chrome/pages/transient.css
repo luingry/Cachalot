@@ -1,0 +1,19 @@
+/* The transient editor in a tab (a file of the PC): the popup's card, wider and centered. */
+
+body.transient-page,
+body.transient-page.has-transient {
+  width: auto;
+  min-height: 100vh;
+  background: var(--bg);
+}
+
+.transient-page .popup {
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 24px 24px 32px;
+  gap: 14px;
+}
+
+.transient-page .page-card.is-transient {
+  padding: 16px;
+}

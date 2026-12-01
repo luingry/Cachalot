@@ -114,6 +114,26 @@ function updateButtons() {
     if (!b.classList.contains("is-busy") && !b.classList.contains("is-done")) b.disabled = !enabled;
   }
   $("showCachalot").disabled = state.connection !== "paired";
+  $("transientFile").disabled = state.connection !== "paired";
+}
+
+const FILE_TITLE = "Modo transiente com um arquivo de áudio do PC";
+
+/**
+ * Header button: Cachalot shows the Windows file picker in front of the browser (which closes this popup) and opens
+ * the transient editor for the chosen file in a new tab.
+ */
+async function transientFromFile(button) {
+  button.disabled = true;
+  const res = await message("transientPickFile");
+  if (res.ok) return window.close();
+  button.disabled = state.connection !== "paired";
+  button.classList.add("is-error");
+  button.title = describeBridgeError(res);
+  setTimeout(() => {
+    button.classList.remove("is-error");
+    button.title = FILE_TITLE;
+  }, 2500);
 }
 
 const SHOW_TITLE = "Abrir o Cachalot";
@@ -1440,6 +1460,7 @@ function toggleSortOrder() {
 async function init() {
   $("openOptions").addEventListener("click", () => chrome.runtime.openOptionsPage());
   $("showCachalot").addEventListener("click", (e) => showCachalot(e.currentTarget));
+  $("transientFile").addEventListener("click", (e) => transientFromFile(e.currentTarget));
   $("retry").addEventListener("click", () => refreshStatus());
   $("pairForm").addEventListener("submit", onPairSubmit);
   $("sendPage").addEventListener("click", (e) => sendPage(null, e.currentTarget));

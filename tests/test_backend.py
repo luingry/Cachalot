@@ -169,6 +169,36 @@ class Transientes(unittest.TestCase):
         self.assertEqual(transientes.nome_seguro(" a/b: c? "), "a_b_ c_")
         self.assertEqual(transientes.chave("https://a"), transientes.chave(" https://a "))
 
+    def test_arquivo_local_e_recarregar(self):
+        import json, shutil, tempfile
+        raiz = tempfile.mkdtemp()
+        try:
+            arquivo = os.path.join(raiz, "faixa.mp3")
+            with open(arquivo, "wb") as f:
+                f.write(b"x" * 10)
+            origem = transientes.chave_arquivo(arquivo)
+            self.assertTrue(origem.startswith("arquivo:") and origem.endswith("|10|" + str(int(os.stat(arquivo).st_mtime))))
+            with open(arquivo, "ab") as f:  # mudou: outra chave, analisado de novo
+                f.write(b"y")
+            self.assertNotEqual(transientes.chave_arquivo(arquivo), origem)
+            origem = transientes.chave_arquivo(arquivo)
+            tid = transientes.chave(origem)
+            pasta = os.path.join(raiz, tid)
+            os.makedirs(pasta)
+            t = transientes.Trabalho(tid, origem, pasta, "faixa")
+            t.arquivo, t.duracao = arquivo, 1.0
+            with open(t.pcm, "wb") as f:
+                f.write(b"\0" * 100)
+            t.salvar()
+            self.assertEqual(transientes.recarregar(tid, raiz).arquivo, arquivo)
+            self.assertIsNone(transientes.recarregar("../" + tid, raiz))
+            self.assertIsNone(transientes.recarregar("0" * 12, raiz))
+            with open(t.info, "w", encoding="utf-8") as f:  # info.json de outro link não vale para este id
+                json.dump({"url": "https://outro", "arquivo": arquivo, "duracao": 1.0}, f)
+            self.assertIsNone(transientes.recarregar(tid, raiz))
+        finally:
+            shutil.rmtree(raiz, ignore_errors=True)
+
     def test_decodificar_exportar_e_cache(self):
         import shutil, struct, subprocess, tempfile, wave
         ff = dependencias.ffmpeg()

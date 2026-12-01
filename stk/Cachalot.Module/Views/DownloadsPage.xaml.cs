@@ -280,6 +280,9 @@ namespace Cachalot.Module.Views
             }
         }
 
+        /// <summary>Transient mode on an audio file of this PC: the Windows picker, then the extension's editor in Chrome.</summary>
+        private void OnTransientFile(object sender, RoutedEventArgs e) => _ = _module.LocalTransient.StartAsync(Window.GetWindow(this));
+
         private void OnImportFile(object sender, RoutedEventArgs e)
         {
             var dialog = new Microsoft.Win32.OpenFileDialog

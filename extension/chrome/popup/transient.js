@@ -172,7 +172,8 @@ const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
 /**
  * opts: {
- *   request: body of the "transientPrepare" message (tabId, id | url, title, cookies),
+ *   request: body of the "transientPrepare" message (tabId, id | url, title, cookies), or { jobId } for a job
+ *     Cachalot already prepared (a file of the PC, pages/transient.html),
  *   title: what the card shows until Cachalot knows better,
  *   message(type, extra): the popup's channel to the service worker,
  *   onClose(): the card goes back to normal,
@@ -397,8 +398,14 @@ export function createTransientView({ request, title, titleEdited = false, messa
   async function start() {
     showOverlay("Preparando o áudio…", { progress: 0 });
     loadSettings();
-    const res = await message("transientPrepare", request);
+    // a file of the PC: Cachalot already has the job (its path never comes here), so just follow it
+    const res = request.jobId
+      ? await message("transient", { op: "status", body: { id: request.jobId } })
+      : await message("transientPrepare", request);
     if (!v.alive) return;
+    if (!res.ok && request.jobId && res.error === "http" && res.status === 404) {
+      return showOverlay("Esse áudio não está mais no Cachalot. Abra o arquivo de novo pelo botão do modo transiente.", { error: true });
+    }
     if (!res.ok) return showOverlay(errorText(res), { error: true });
     follow(res);
   }
