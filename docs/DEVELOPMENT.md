@@ -110,7 +110,7 @@ powershell -File stk/scripts/update-sdk.ps1 -HostRepo ..\SwissTechKnife
 ```
 
 - Pacote: `artifacts/vd-get-<versão>.zip`.
-- Release: subir a `Version` em `stk/Directory.Build.props` na `main` publica `module-v<versão>` (`.github/workflows/module-release.yml`) e o catálogo do SwissTechKnife se atualiza sozinho. As notas (em inglês) ficam em `releaseNotes` de `stk/Cachalot.Module/module.json`.
+- Release: subir a `Version` em `stk/Directory.Build.props` na `main` publica `module-v<versão>` (`.github/workflows/module-release.yml`) e o catálogo do SwissTechKnife se atualiza sozinho. As notas (em inglês) ficam em `releaseNotes` de `stk/Cachalot.Module/module.json`. Só as 3 releases mais recentes ficam no GitHub: depois de publicar, o workflow apaga as mais antigas (regra em `docs/MODULES.md`, *Releases kept*, no repositório do SwissTechKnife).
 - O id do módulo continua `vd-get` (nome antigo), para manter histórico e configurações de quem já usava.
 
 ## Variáveis do `servidor.py`
