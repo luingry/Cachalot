@@ -81,6 +81,7 @@ The interface is in Portuguese, so the names below are the ones you see on the s
 | Pause, resume or cancel | Use the buttons on each item, or the ones for all of them |
 | Download from anywhere | Copy a link and press **Ctrl + Alt + D** (turn the shortcut on in the settings) |
 | Always get the same audio format from a site | **Configurações** → **Formato do áudio por site** |
+| Download only a piece of a video | In the browser extension, click the film icon on the video, pick the start and end and click **Baixar trecho** |
 | Cut a song into sections | Open [transient mode](#transient-mode) |
 | Follow a channel | **Configurações** → **Canais seguidos**: it tells you about new items, or downloads them |
 

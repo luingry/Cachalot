@@ -358,6 +358,7 @@ class Controle:
         self.nativo_tentado = False
         self.destino = ""
         self.retomar_apos_pausa = False
+        self.trecho_feito = False            # o yt-dlp já baixou só o trecho pedido (sem corte depois)
 
 
 def marcar_atividade_download_servidor() -> None:
@@ -881,6 +882,7 @@ def criar_download(url: str, destino: str, o: dict, *, dl_id: str = "", grupo: s
         "fim": "",
         "erro": "",
         "arquivo": "",
+        "trecho": list(opcoes_ytdlp.trecho_de(o) or ()) or None,  # [início, fim] em segundos: só esse pedaço
     }
     controles[dl_id] = Controle(o)
     return dl_id
@@ -901,10 +903,12 @@ def opcoes_de(dados: dict) -> dict:
     return o
 
 
-def ja_na_fila(url: str) -> bool:
+def ja_na_fila(url: str, o: dict | None = None) -> bool:
+    """Mesmo link (e mesmo trecho: um pedaço do vídeo não é repetição do vídeo inteiro) ainda na fila."""
     chave = fontes.normalizar_para_comparar(url)
+    trecho = list(opcoes_ytdlp.trecho_de(o) or ()) or None
     return any(fontes.normalizar_para_comparar(d["url"]) == chave and d.get("status") in ATIVOS + ("pausado",)
-               and d["id"] not in _ocultos for d in downloads.values())
+               and d.get("trecho") == trecho and d["id"] not in _ocultos for d in downloads.values())
 
 
 # ── Execução de um download ───────────────────────────────────────────────────
@@ -935,6 +939,8 @@ async def executar_download(dl_id: str):
         sucesso = await rotear(dl_id, ctl, url, destino, o)
         if dl_id not in downloads:
             return
+        if sucesso and opcoes_ytdlp.trecho_de(o) and not ctl.trecho_feito:
+            await cortar_trecho(dl_id, ctl, o)
         if sucesso:
             await atualizar(dl_id, status="concluido", progresso=100, velocidade="", eta="", fase="",
                             fim=datetime.now().strftime("%H:%M:%S"), finalizado_ts=time.time())
@@ -1024,7 +1030,8 @@ async def rotear(dl_id: str, ctl: Controle, url: str, destino: str, o: dict) -> 
     if url.startswith(("ytsearch", "scsearch")):
         url = await resolver_busca(dl_id, url)
     chave, _ = fontes.plataforma(url)
-    if config.get("usar_galeria", True) and fontes.eh_galeria(url) and chave != "youtube":
+    trecho = opcoes_ytdlp.trecho_de(o) is not None  # um pedaço de vídeo nunca é galeria
+    if config.get("usar_galeria", True) and fontes.eh_galeria(url) and chave != "youtube" and not trecho:
         try:
             return await baixar_galeria(dl_id, ctl, url, destino, o)
         except Cancelado:
@@ -1072,7 +1079,7 @@ async def rotear(dl_id: str, ctl: Controle, url: str, destino: str, o: dict) -> 
                 print(f"[nativo] reserva falhou ({chave}): {type(e).__name__}: {e}")
                 erro_nativo = erro_nativo or e
         erro_galeria = None
-        if (config.get("usar_galeria", True) and diag.categoria in ("unsupported", "format_unavailable", "unknown", "not_found")
+        if (config.get("usar_galeria", True) and not trecho and diag.categoria in ("unsupported", "format_unavailable", "unknown", "not_found")
                 and await asyncio.get_running_loop().run_in_executor(None, galerias.suporta, url)):
             try:
                 return await baixar_galeria(dl_id, ctl, url, destino, o)
@@ -1398,6 +1405,7 @@ async def baixar_ytdlp(dl_id: str, ctl: Controle, url: str, destino: str, o: dic
             nome_fixo = sanitizar_nome_arquivo(titulo)
         else:
             titulo = (info.get("title") or "").strip() or url
+        titulo += opcoes_ytdlp.sufixo_trecho(o)
         if (o.get("legendas") or "nao") != "nao":
             o["legendas_exatas"] = escolher_legendas(info, o)
         plataforma_nome = fontes.nome_plataforma_por_extractor(info.get("extractor_key") or "", url)
@@ -1449,6 +1457,7 @@ async def baixar_ytdlp(dl_id: str, ctl: Controle, url: str, destino: str, o: dic
                 escrever_nfo(caminho, resultado or info or {}, url, downloads[dl_id].get("plataforma") or nome_plat)
             if not o.get("salvar_capa"):
                 limpar_capas_soltas(caminho, inicio)
+            ctl.trecho_feito = opcoes_ytdlp.trecho_de(o) is not None
             return True
         except DownloadCancelled:
             raise Cancelado(ctl.sinal or "cancelar")
@@ -1591,7 +1600,7 @@ async def baixar_nativo(dl_id: str, ctl: Controle, extrator, url: str, destino: 
         _checar_sinal(ctl)
         nome = f"{base} ({i + 1})" if total > 1 else base
         if m.via_ytdlp:
-            o_hls = dict(o, modo="video", embutir_miniatura=False)
+            o_hls = dict(o, modo="video", embutir_miniatura=False, trecho=None)  # o trecho sai no corte do fim
             ok = await baixar_ytdlp_de_manifesto(dl_id, ctl, m.url, destino, o_hls, nome, m.headers)
             if ok:
                 arquivos.append(ok)
@@ -1676,6 +1685,56 @@ async def juntar_audio(dl_id, ctl, video: str, audio_url: str, headers: dict, o:
                 pass
         os.replace(saida, video)
     return video
+
+
+# ── Trecho: corte depois do download (motores que não sabem baixar só um pedaço) ──
+EXTS_VIDEO = (".mp4", ".mkv", ".webm", ".mov", ".m4v", ".ts", ".avi", ".flv", ".3gp")
+
+
+def comando_corte(ff: str, entrada: str, saida: str, inicio: float, fim: float, *, recodificar: bool) -> list[str]:
+    """ffmpeg que tira [inicio, fim] de um arquivo. Vídeo recodifica (corte exato, fora de keyframe); áudio copia."""
+    cmd = [ff, "-y", "-loglevel", "error", "-ss", f"{inicio:.3f}", "-i", entrada, "-t", f"{fim - inicio:.3f}"]
+    if recodificar:
+        cmd += ["-map", "0:v:0", "-map", "0:a?", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+                "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"]
+    else:
+        cmd += ["-map", "0", "-c", "copy"]
+    return cmd + [saida]
+
+
+async def cortar_trecho(dl_id: str, ctl: Controle, o: dict) -> None:
+    """Deixa só o trecho pedido no arquivo baixado inteiro (HTTP direto, extrator nativo, navegador invisível)."""
+    trecho = opcoes_ytdlp.trecho_de(o)
+    caminho = (downloads.get(dl_id) or {}).get("arquivo") or ""
+    if not trecho or not os.path.isfile(caminho):
+        return
+    ff = dependencias.ffmpeg()
+    if not ff:
+        raise RuntimeError("Baixar só um trecho precisa do ffmpeg, que não foi encontrado.")
+    await atualizar(dl_id, status="processando", fase="Cortando o trecho", progresso=99, velocidade="", eta="")
+    base, ext = os.path.splitext(caminho)
+    video = ext.lower() in EXTS_VIDEO
+    saida = base + opcoes_ytdlp.sufixo_trecho(o) + (".mp4" if video else ext)
+
+    def _cortar(recodificar: bool) -> str:
+        r = subprocess.run(comando_corte(ff, caminho, saida, *trecho, recodificar=recodificar), capture_output=True,
+                           text=True, creationflags=_subprocess_flags_windows_silencioso())
+        if r.returncode == 0 and os.path.isfile(saida) and os.path.getsize(saida) > 0:
+            return ""
+        return (r.stderr or "").strip()[-300:] or "o ffmpeg não gerou o arquivo"
+
+    loop = asyncio.get_running_loop()
+    erro = await loop.run_in_executor(None, _cortar, video)
+    if erro and video:  # ffmpeg sem libx264: corta copiando (o começo cai no keyframe anterior)
+        print(f"[trecho] recodificar falhou ({erro}); copiando.")
+        erro = await loop.run_in_executor(None, _cortar, False)
+    if erro:
+        raise RuntimeError(f"Não foi possível cortar o trecho: {erro}")
+    try:
+        os.remove(caminho)
+    except OSError:
+        pass
+    await atualizar(dl_id, arquivo=saida, titulo=os.path.splitext(os.path.basename(saida))[0], fase="")
 
 
 # ── Motor: HTTP direto ────────────────────────────────────────────────────────
@@ -1898,10 +1957,10 @@ async def tratar(ws, dados: dict):
         novos = 0
         for bruto in dados.get("urls", []):
             for url in fontes.extrair_entradas(str(bruto)):
-                if ja_na_fila(url):
+                o = opcoes_de(dados)
+                if ja_na_fila(url, o):
                     repetidos += 1
                     continue
-                o = opcoes_de(dados)
                 destino, o = aplicar_regras(url, destino_base, o)
                 destino = destino_organizado(destino, url, o)
                 dl_id = criar_download(url, destino, o)

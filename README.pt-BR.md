@@ -79,6 +79,7 @@ Recomendado: instale o **FFmpeg** (`winget install Gyan.FFmpeg`) para juntar ví
 | Pausar, retomar ou cancelar | Use os botões de cada item, ou os de todos de uma vez |
 | Baixar de qualquer lugar | Copie um link e pressione **Ctrl+Alt+D** (ligue o atalho nas configurações) |
 | Ter sempre o mesmo formato de áudio em um site | **Configurações** → **Formato do áudio por site** |
+| Baixar só um pedaço de um vídeo | Na extensão do navegador, clique no ícone de filme do vídeo, escolha o início e o fim e clique em **Baixar trecho** |
 | Cortar uma música em trechos | Abra o [modo transiente](#modo-transiente) |
 | Acompanhar um canal | **Configurações** → **Canais seguidos**: avisa ou já baixa o que for novo |
 

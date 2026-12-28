@@ -418,6 +418,8 @@ def _scenario(ctx, checks, screens, work, clip_size, song_size, cert, mock, page
         if only == "transient":
             _transient(c, popup, open_popup, row_css, AUDIO, count, wait_request, shot)
             _local_file(c, ctx, ext_id, popup_url, watch, count, wait_request, shot)
+        elif only == "clip":
+            _clip(c, ctx, popup, open_popup, row_css, count, wait_request, shot, watch, ext_id, tab_id_for, poll, cert)
         relevant = [e for e in page_errors if "favicon" not in e and "ERR_CONNECTION_REFUSED" not in e]
         c("no errors in extension pages", not relevant, "; ".join(relevant[:5]))
         return
@@ -614,6 +616,7 @@ def _scenario(ctx, checks, screens, work, clip_size, song_size, cert, mock, page
         ck_fields = sorted(body.get("cookies", [{}])[0].keys())
         c("cookies use the contract fields", set(ck_fields) <= {"domain", "path", "secure", "httpOnly", "hostOnly", "expirationDate", "name", "value"}, str(ck_fields))
     hls_button = popup.locator(row_css(HLS) + " button.btn")
+    popup.mouse.move(5, 5)  # hovered, the button says what a click does ("Cancelar", "Baixar") instead of the progress
     seen = set()
 
     def watch_button():
@@ -663,7 +666,7 @@ def _scenario(ctx, checks, screens, work, clip_size, song_size, cert, mock, page
     c("page Baixar: sends the page URL, mode null", body.get("urls") == [PAGE_URL] and body.get("mode") is None and "mode" in body, str(body))
     c("page Baixar: no replay headers for page URLs", "headers" not in body, str(body.get("headers")))
     c("page Baixar: cookies attached", len(body.get("cookies", [])) == 2, str(body.get("cookies")))
-    popup.wait_for_selector("#pageFeedback:not([hidden])", timeout=5000)
+    popup.wait_for_selector("#sendPage[data-dl]", timeout=5000)
     c("page Baixar: no extra message below the button (it shows the queue itself)", popup.locator("#pageFeedback").is_hidden())
     shot(popup, "04-sent.png")
 
@@ -812,7 +815,7 @@ def _scenario(ctx, checks, screens, work, clip_size, song_size, cert, mock, page
     # 10. Bridge down -> "Cachalot fechado".
     received = log()
     (work / "bridge-requests.json").write_text(json.dumps(received, indent=2, ensure_ascii=False), encoding="utf-8")
-    origins = sorted({e["origin"] for e in received})
+    origins = sorted({e["origin"] for e in received if "origin" in e})  # not /transient/editor: a page Chrome opens
     c("bridge calls never carry a web-page Origin (the real bridge answers 403)", all(not o.startswith("http") for o in origins), str(origins))
     mock.terminate()
     mock.wait(5)
@@ -1822,13 +1825,182 @@ def _music(c, ctx, popup, open_popup, ext_id, tab_id_for, items, watch, shot, po
     album.close()
 
 
+def _clip(c, ctx, popup, open_popup, row_css, count, wait_request, shot, watch, ext_id, tab_id_for, poll, cert):
+    """Clip view: pick a piece of a video (preview, timeline, buttons, fields) and download only that."""
+    popup.set_viewport_size({"width": 480, "height": 820})
+    VIDEO, AUDIO = "Vídeo", "Áudio"
+    row = row_css(VIDEO)
+    c("clip: a film button on the video rows (not on audio)",
+      popup.locator(row + " > .clip-open").count() == 1 and popup.locator(row_css(AUDIO) + " > .clip-open").count() == 0
+      and popup.locator(row_css("Vídeo HLS") + " > .clip-open").count() == 1)
+
+    def val(sel):
+        return popup.eval_on_selector(sel, "e => e.value")
+
+    def sel_box():
+        return popup.evaluate("() => { const t = document.querySelector('.cl-track').getBoundingClientRect();"
+                              " const s = document.querySelector('.cl-sel').getBoundingClientRect();"
+                              " const p = document.querySelector('.cl-playhead').getBoundingClientRect();"
+                              " return { left: (s.left - t.left) / t.width, right: (s.right - t.left) / t.width,"
+                              " head: (p.left + p.width / 2 - t.left) / t.width, x: t.left, y: t.top + t.height / 2, w: t.width }; }")
+
+    def click_track(fraction):
+        b = sel_box()
+        popup.mouse.click(b["x"] + b["w"] * fraction, b["y"])
+
+    def type_field(which, text):
+        sel = ".cl-field:nth-child(%d) .cl-input" % (1 if which == "start" else 2)
+        popup.fill(sel, text)
+        popup.press(sel, "Enter")
+
+    START, END = ".cl-field:nth-child(1) .cl-input", ".cl-field:nth-child(2) .cl-input"
+
+    popup.locator(row + " > .clip-open").click()
+    c("clip: the card turns into the clip view and the popup widens", popup.evaluate(
+        "() => document.body.classList.contains('has-clip') && document.body.offsetWidth >= 470"
+        " && !!document.querySelector('.media-row.is-clip .clip')"))
+    popup.wait_for_selector(".clip.is-ready", timeout=15000)
+    c("clip: a direct file previews in the popup itself (a playing <video>)",
+      popup.eval_on_selector(".cl-stage", "s => { const v = s.querySelector('video.cl-media'); return !!v && v.videoWidth > 0 && s.classList.contains('has-frames'); }"))
+    c("clip: starts at the playhead, the whole 4 s clip (shorter than the default length)",
+      val(START) == "0:00.0" and val(END) == "0:04.0", f"{val(START)} - {val(END)}")
+    shot(popup, "10a-clip-video.png")
+
+    type_field("start", "1")
+    type_field("end", "3,5")
+    b = sel_box()
+    c("clip: typed times move the selection (1 s to 3.5 s of 4 s)",
+      val(START) == "0:01.0" and val(END) == "0:03.5" and abs(b["left"] - 0.25) < 0.02 and abs(b["right"] - 0.875) < 0.02,
+      f"{val(START)} {val(END)} {b}")
+    c("clip: the length is shown", "0:02.5" in popup.locator(".cl-len").inner_text(), popup.locator(".cl-len").inner_text())
+    type_field("start", "abc")
+    c("clip: a field that is not a time goes back to the selection", val(START) == "0:01.0", val(START))
+
+    click_track(0.5)
+    head = poll(sel_box, lambda v: abs(v["head"] - 0.5) < 0.03, timeout=3)
+    c("clip: a click on the timeline moves the playhead there", abs(head["head"] - 0.5) < 0.03, str(head))
+    popup.click(".cl-mark-out")
+    c("clip: 'Fim aqui' ends the clip at the playhead (and the field follows)", val(END) == "0:02.0", val(END))
+    popup.click(".cl-mark-in")
+    c("clip: 'Início aqui' past the end pushes the end, keeping the length",
+      val(START) == "0:02.0" and val(END) == "0:03.0", f"{val(START)} - {val(END)}")
+
+    # dragging the end handle to the far right
+    hb = popup.locator(".cl-handle-out").bounding_box()
+    b = sel_box()
+    popup.mouse.move(hb["x"] + hb["width"] / 2, hb["y"] + hb["height"] / 2)
+    popup.mouse.down()
+    popup.mouse.move(b["x"] + b["w"] * 0.8, b["y"], steps=4)
+    popup.mouse.move(b["x"] + b["w"] + 30, b["y"], steps=4)
+    popup.mouse.up()
+    c("clip: dragging the end handle resizes the clip (fields follow)", val(END) == "0:04.0" and val(START) == "0:02.0",
+      f"{val(START)} - {val(END)}")
+    # dragging the selection's middle moves it whole
+    b = sel_box()
+    mid = b["x"] + b["w"] * (b["left"] + b["right"]) / 2
+    popup.mouse.move(mid, b["y"])
+    popup.mouse.down()
+    popup.mouse.move(mid - b["w"] * 0.25, b["y"], steps=5)
+    popup.mouse.up()
+    c("clip: dragging the middle moves the whole clip", val(START) == "0:01.0" and val(END) == "0:03.0", f"{val(START)} - {val(END)}")
+    popup.focus(".cl-handle-in")
+    popup.keyboard.press("ArrowRight")
+    popup.keyboard.press("Shift+ArrowRight")
+    c("clip: arrows move a focused handle (1 s, Shift 0.1 s)", val(START) == "0:02.1", val(START))
+    popup.focus(".clip")
+    popup.keyboard.press("Space")
+    playing = poll(lambda: popup.eval_on_selector(".cl-play", "b => b.classList.contains('is-playing')"), lambda v: v, timeout=3)
+    c("clip: Space plays the preview", playing)
+    popup.keyboard.press("Space")
+    shot(popup, "10b-clip-edited.png")
+
+    bridge("/__mode", {"features": []})  # an older Cachalot: it would download the whole video
+    n = count("/download")
+    popup.click(".cl-download")
+    note = poll(lambda: popup.locator(".cl-note").inner_text() if popup.locator(".cl-note").is_visible() else "",
+                lambda v: bool(v), timeout=5)
+    c("clip: an older Cachalot (no 'section' in /ping) gets nothing, and the view says to update it",
+      "atualize" in note.lower() and count("/download") == n, note)
+    bridge("/__mode", {"features": ["section"]})
+    n = count("/download")
+    popup.click(".cl-download")
+    req = wait_request("/download", n)
+    body = (req or {}).get("body") or {}
+    c("clip: 'Baixar trecho' sends only the piece (section) of the row's file",
+      body.get("urls") == [CDN + "/media/clip.webm"] and body.get("section") == {"start": 2.1, "end": 3} and body.get("mode") == "video",
+      str(body))
+    popup.mouse.move(5, 5)  # off the button: on hover it says "Cancelar"
+    label = poll(lambda: popup.locator(".cl-download").inner_text(), lambda v: "fila" in v.lower() or "%" in v, timeout=4)
+    c("clip: the button follows that clip's download", "fila" in label.lower() or "%" in label,
+      label + " " + popup.eval_on_selector(".cl-download", "b => b.outerHTML + ' ' + JSON.stringify(b.dataset)"))
+    whole = popup.evaluate("() => document.querySelector('.media-row.is-clip > .btn').textContent")
+    c("clip: the whole video's own button is untouched", whole.strip() == "Baixar", whole)
+
+    open_popup()
+    popup.wait_for_selector(".clip.is-ready", timeout=15000)
+    c("clip: reopening the popup brings the view back with its selection",
+      val(START) == "0:02.1" and val(END) == "0:03.0" and popup.locator(".media-row.is-clip").count() == 1, f"{val(START)} - {val(END)}")
+    popup.click(".cl-close")
+    c("clip: × closes the view (the row comes back)",
+      popup.locator(".clip").count() == 0 and popup.locator(row + " > .btn").is_visible()
+      and not popup.evaluate("() => document.body.classList.contains('has-clip')"))
+    open_popup()
+    c("clip: closed stays closed", popup.locator(".clip").count() == 0)
+    popup.locator(row + " > .clip-open").click()
+    popup.locator(row_css(AUDIO) + " > .transient-open").click()
+    c("clip: the transient view closes it (one view at a time)",
+      popup.locator(".clip").count() == 0 and popup.locator(".transient").count() == 1)
+    popup.locator(row + " > .clip-open").click()
+    c("clip: and it closes the transient view",
+      popup.locator(".transient").count() == 0 and popup.locator(".clip").count() == 1)
+    popup.click(".cl-close")
+
+    if not cert:
+        return
+    yt = watch(ctx.new_page())
+    yt_url = f"https://www.youtube.com:{HTTPS_PORT}/watch?v=e2eTestVid1"
+    yt.goto(yt_url)
+    yt.wait_for_function("() => window.__done === true", timeout=15000)
+    yt_tab = tab_id_for(f"https://www.youtube.com:{HTTPS_PORT}/")
+    yt.evaluate("() => { const v = document.querySelector('video'); v.pause(); v.currentTime = 0; }")
+    popup.bring_to_front()
+    open_popup(f"chrome-extension://{ext_id}/popup/popup.html?tab={yt_tab}")
+    c("clip (YouTube): the film button sits next to the waveform in the page card",
+      popup.eval_on_selector(".actions .clip-open", "b => b.previousElementSibling?.classList.contains('transient-open')"))
+    popup.click(".actions .clip-open")
+    popup.wait_for_selector(".clip.is-ready", timeout=15000)
+    frames = poll(lambda: popup.eval_on_selector(".cl-stage", "s => { const c = s.querySelector('canvas.cl-media');"
+                                                 " return !!c && c.width > 0 && s.classList.contains('has-frames'); }"),
+                  lambda v: v, timeout=8)
+    c("clip (YouTube): the preview mirrors the page's own player (frames over a port)", frames)
+    click_track(0.25)
+    t = poll(lambda: yt.evaluate("() => document.querySelector('video').currentTime"), lambda v: abs(v - 1) < 0.15, timeout=4)
+    c("clip (YouTube): seeking in the popup seeks the page's video", abs(t - 1) < 0.15, str(t))
+    popup.click(".cl-play")
+    c("clip (YouTube): play drives the page's video",
+      poll(lambda: yt.evaluate("() => !document.querySelector('video').paused"), lambda v: v, timeout=4))
+    popup.click(".cl-play")
+    poll(lambda: yt.evaluate("() => document.querySelector('video').paused"), lambda v: v, timeout=4)
+    type_field("start", "0.5")
+    type_field("end", "0:02.5")
+    shot(popup, "10c-clip-youtube.png")
+    n = count("/download")
+    popup.click(".cl-download")
+    req = wait_request("/download", n)
+    body = (req or {}).get("body") or {}
+    c("clip (YouTube): the page goes out as video with the section",
+      body.get("urls") == [yt_url] and body.get("mode") == "video" and body.get("section") == {"start": 0.5, "end": 2.5}, str(body))
+    popup.click(".cl-close")
+    yt.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--work", default=str(pathlib.Path(tempfile.gettempdir()) / "cachalot-ext-e2e"))
     parser.add_argument("--headed", action="store_true")
     parser.add_argument("--ext", help="unpacked extension to test (default: this source tree; e.g. an extracted package zip)")
     parser.add_argument("--wait-ports", type=int, default=0, help="seconds to wait for busy test ports to free up")
-    parser.add_argument("--only", choices=["transient"], help="run just this part (paired straight away)")
+    parser.add_argument("--only", choices=["transient", "clip"], help="run just this part (paired straight away)")
     parser.add_argument("--bridge-port", type=int, default=47821,
                         help="mock bridge port; outside 47821-47830 (with --only) the test runs beside a running Cachalot")
     args = parser.parse_args()

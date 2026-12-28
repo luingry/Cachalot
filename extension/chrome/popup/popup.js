@@ -13,16 +13,19 @@ import {
   formatDuration,
   listenSource,
   normalizeScan,
+  pickElement,
   playbackFor,
   previewCandidates,
   trackRows,
   youtubeId,
+  youtubeImages,
   youtubeLinkRows,
 } from "../src/lib/preview.js";
 import { PREVIEW_RULE_ID, previewHeaderRule } from "../src/lib/previewrule.js";
-import { anyActive, awaitingListing, currentItem, downloadKey, downloadView, latestByUrl } from "../src/lib/progress.js";
+import { anyActive, awaitingListing, clipKey, currentItem, downloadKey, downloadView, latestByUrl } from "../src/lib/progress.js";
 import { attachMse, dashPlan, parseHlsMaster, pickVariant } from "../src/lib/streams.js";
 import { WAVE_ICON, createTransientView, icon } from "./transient.js";
+import { CLIP_ICON, createClipView, tabSource, videoSource } from "./clip.js";
 import { makeTitleEditable } from "./editable-title.js";
 import { pickAudioFormat } from "./format-picker.js";
 
@@ -54,6 +57,8 @@ const state = {
   newestFirst: true,
   transient: null, // { rowId, view, host }: the card in transient mode
   restoreTransient: "", // row id whose transient view was open when the popup closed
+  clip: null, // { rowId, view, host }: the card picking a clip of its video
+  restoreClip: null, // { rowId, start, end }: the clip view open (and its selection) when the popup closed
   pageName: "", // the name the user gave the page's media (empty: the tab's title), per URL for the session
 };
 
@@ -110,7 +115,7 @@ function updateButtons() {
     const b = $(id);
     if (!b.classList.contains("is-busy") && !b.classList.contains("is-done")) b.disabled = !enabled;
   }
-  for (const b of document.querySelectorAll(".media-row .btn, .transient-open")) {
+  for (const b of document.querySelectorAll(".media-row > .btn, .transient-open, .clip-open")) {
     if (!b.classList.contains("is-busy") && !b.classList.contains("is-done")) b.disabled = !enabled;
   }
   $("showCachalot").disabled = state.connection !== "paired";
@@ -480,7 +485,7 @@ function paintDownload(button) {
     if (button.dataset.dl) {
       delete button.dataset.dl;
       delete button.dataset.cancel;
-      label.textContent = "Baixar";
+      label.textContent = button.dataset.idle || "Baixar";
       button.classList.remove("is-done");
       button.title = "";
       button.disabled = !canSend();
@@ -1242,6 +1247,7 @@ function renderRow(row) {
   const done = state.rowFeedback.get(row.id);
   button.addEventListener("click", () => sendRow(row, li, button));
   li.append(button, transientButton(row, li));
+  if (canClip(row)) li.append(clipButton(row, li));
   paintDownload(button);
 
   const playing = preview.tiles.get(row.id)?.player;
@@ -1258,6 +1264,13 @@ function renderRow(row) {
     state.transient.host = li;
   } else if (state.restoreTransient === row.id) {
     queueMicrotask(() => openTransient(row, li));
+  }
+  if (state.clip?.rowId === row.id) {
+    li.classList.add("is-clip");
+    li.append(state.clip.view.node);
+    state.clip.host = li;
+  } else if (state.restoreClip?.rowId === row.id) {
+    queueMicrotask(() => openClip(row, li));
   }
   return li;
 }
@@ -1299,6 +1312,7 @@ function transientRequest(row) {
 function openTransient(row, host) {
   if (state.transient?.rowId === row.id) return;
   closeTransient();
+  closeClip();
   state.restoreTransient = "";
   hidePop();
   stopCurrent();
@@ -1336,6 +1350,179 @@ async function loadTransientRestore() {
   } catch {
     state.restoreTransient = "";
   }
+}
+
+// ---- Clip view -----------------------------------------------------------------
+// The film icon right of the waveform turns a video card into a small trimmer
+// (popup/clip.js): preview, timeline, start/end at the playhead or typed, and
+// "Baixar trecho", which sends only that piece of the video to Cachalot.
+// One card at a time (the transient view closes it and vice versa); reopening
+// the popup brings it back with its selection.
+
+const CLIP_TITLE = "Baixar só um trecho do vídeo";
+const CLIP_OPEN_KEY = "clipOpen:";
+
+/** Videos only: the page's YouTube video, or a video file / stream the page played. */
+function canClip(row) {
+  if (row.kind === "page") return Boolean(youtubeId(row.url));
+  return (row.kind === "video" || row.kind === "hls" || row.kind === "dash") && !row.audio;
+}
+
+function clipButton(row, host) {
+  const b = el("button", row.kind === "page" ? "icon-btn clip-open" : "icon-btn icon-btn-sm clip-open");
+  b.type = "button";
+  b.title = CLIP_TITLE;
+  b.setAttribute("aria-label", CLIP_TITLE);
+  b.append(icon(CLIP_ICON));
+  b.disabled = !canSend();
+  b.addEventListener("click", () => openClip(row, host));
+  return b;
+}
+
+/** The URL Cachalot gets for the row (what its progress is listed under). */
+function clipUrl(row) {
+  return row.kind === "page" ? state.tab.url : row.url;
+}
+
+/** A picture of the video while (or instead of) the preview loads. */
+function clipStill(row) {
+  const media = preview.tiles.get(row.id)?.media;
+  if (media?.tag === "img" && media.src) return media.src;
+  return youtubeImages(row.url)?.stills[1] || "";
+}
+
+function openClip(row, host) {
+  if (state.clip?.rowId === row.id) return;
+  closeClip();
+  closeTransient();
+  const saved = state.restoreClip?.rowId === row.id ? state.restoreClip : null;
+  state.restoreClip = null;
+  hidePop();
+  stopCurrent();
+  const view = createClipView({
+    title: rowTitle(row),
+    still: clipStill(row),
+    selection: saved && Number.isFinite(saved.start) ? { start: saved.start, end: saved.end } : null,
+    open: () => openClipSource(row),
+    onChange: (sel) => {
+      saveClip(row, sel);
+      followClip(row, view.button, sel);
+    },
+    onDownload: (sel, button) => sendClip(row, sel, button, view),
+    onClose: () => closeClip({ destroyed: true }),
+  });
+  state.clip = { rowId: row.id, view, host };
+  host.classList.add("is-clip");
+  host.append(view.node);
+  document.body.classList.add("has-clip");
+  view.node.focus({ preventScroll: true });
+  requestAnimationFrame(() => host.scrollIntoView({ block: "nearest", behavior: "smooth" }));
+  saveClip(row, saved && Number.isFinite(saved.start) ? saved : null);
+}
+
+function closeClip({ destroyed = false } = {}) {
+  const c = state.clip;
+  if (!c) return;
+  if (!destroyed) c.view.destroy();
+  state.clip = null;
+  c.view.node.remove();
+  c.host?.classList.remove("is-clip");
+  document.body.classList.remove("has-clip");
+  if (state.tab) chrome.storage.session.remove(CLIP_OPEN_KEY + state.tab.id).catch(() => {});
+}
+
+function saveClip(row, sel) {
+  if (!state.tab || state.clip?.rowId !== row.id) return;
+  const value = { rowId: row.id, ...(sel ? { start: sel.start, end: sel.end } : {}) };
+  chrome.storage.session.set({ [CLIP_OPEN_KEY + state.tab.id]: value }).catch(() => {});
+}
+
+async function loadClipRestore() {
+  if (!state.tab) return;
+  try {
+    const saved = (await chrome.storage.session.get(CLIP_OPEN_KEY + state.tab.id))[CLIP_OPEN_KEY + state.tab.id];
+    state.restoreClip = saved?.rowId ? saved : null;
+  } catch {
+    state.restoreClip = null;
+  }
+}
+
+/** The download button follows the selection: the same piece downloaded before shows "✓ Baixado". */
+function followClip(row, button, sel) {
+  if (!button || !sel || !state.tab) return;
+  button.dataset.url = clipKey(clipUrl(row), sel);
+  if (anyActive([paintDownload(button)])) pollDownloads();
+}
+
+/**
+ * Where the preview comes from: the page's own player (YouTube, streams the page plays) or the file
+ * itself in the popup (a direct video file), whichever works first.
+ */
+async function openClipSource(row) {
+  ensurePreviewHeaders([row, ...state.sniffedRows]);
+  await preview.headers;
+  if (!preview.frames.length) preview.frames = await (preview.scanning || scanTab());
+  const found = pickElement(row, preview.frames);
+  // a direct file only counts when the page plays that very file
+  const match = found && (found.exact || row.kind !== "video") && found.element.tag === "video" ? found : null;
+  const fromTab = async () => {
+    if (!match) return null;
+    const index = match.frame.elements.indexOf(match.element);
+    return tabSource({ tabId: state.tab.id, frameId: match.frame.frameId, index, src: match.element.src || "" });
+  };
+  const inPopup = async () => {
+    if (row.kind === "page" || !LOAD_STREAMS) return null;
+    const pb = playbackFor(row, { hls: NATIVE_HLS });
+    if (!pb || (pb.type !== "video" && pb.type !== "stream")) return null;
+    const source = await sourceFor(pb);
+    if (!source?.src) return null; // a DASH plan only holds the first segments: not the whole video
+    const video = document.createElement("video");
+    video.preload = "auto";
+    video.playsInline = true;
+    if (!(await playInto(video, source))) {
+      release(video);
+      return null;
+    }
+    return videoSource(video);
+  };
+  for (const attempt of row.kind === "video" ? [inPopup, fromTab] : [fromTab, inPopup]) {
+    try {
+      const source = await attempt();
+      if (source) return source;
+    } catch (err) {
+      console.warn("[Cachalot] clip source:", err);
+    }
+  }
+  return {
+    error:
+      row.kind === "page"
+        ? "Nenhum vídeo tocando na página agora. Dê play no vídeo e abra de novo."
+        : "Não deu para abrir este vídeo aqui. Dê play nele na página e abra de novo.",
+  };
+}
+
+async function sendClip(row, sel, button, view) {
+  if (!state.tab || cancelFromButton(button)) return;
+  view.notify("");
+  const key = clipKey(clipUrl(row), sel);
+  button.dataset.url = key;
+  const page = row.kind === "page";
+  const format = await audioFormatFor(page ? { mode: "video" } : { id: row.id }, button);
+  if (!format) return;
+  setBusy(button, true, "");
+  const res = page
+    ? await message("sendPage", { tabId: state.tab.id, mode: "video", title: state.pageName || null, section: sel, ...format })
+    : await message("sendMedia", { tabId: state.tab.id, id: row.id, section: sel, ...format });
+  setBusy(button, false);
+  button.disabled = !canSend(); // setBusy leaves it disabled; the progress painting decides from here
+  if (res.ok) {
+    markSent(key);
+  } else {
+    view.notify(sendErrorText(res));
+    applySendError(res);
+    paintDownload(button);
+  }
+  updateButtons();
 }
 
 async function sendRow(row, li, button) {
@@ -1472,7 +1659,7 @@ async function init() {
   state.tab = await resolveTab();
   await loadPageName();
   renderPage();
-  await loadTransientRestore();
+  await Promise.all([loadTransientRestore(), loadClipRestore()]);
   const main = mainRow();
   if (main) {
     // the page's own video: its preview takes the favicon's place once it loads
@@ -1480,9 +1667,15 @@ async function init() {
     node.classList.add("page-thumb");
     document.querySelector(".page-head").prepend(node);
     const card = document.querySelector(".page-card");
-    $("sendAudio").after(transientButton(main, card));
+    const wave = transientButton(main, card);
+    $("sendAudio").after(wave);
     document.querySelector(".actions").classList.add("has-transient");
+    if (canClip(main)) {
+      wave.after(clipButton(main, card));
+      document.querySelector(".actions").classList.add("has-clip");
+    }
     if (state.restoreTransient === main.id) openTransient(main, card);
+    else if (state.restoreClip?.rowId === main.id) openClip(main, card);
   }
   setConnection("checking");
 

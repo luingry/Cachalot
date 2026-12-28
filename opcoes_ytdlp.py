@@ -16,8 +16,11 @@ Opções do download (todas opcionais; ver PADROES):
   sponsorblock         nao | remover | marcar ; sponsorblock_categorias "sponsor,selfpromo,interaction"
   limite_velocidade    "2M" ; fragmentos 1..16 ; proxy ; user_agent ; ignorar_tls
   cookies_arquivo ; cookies_navegador ; flags_extras
+  trecho               {"inicio": s, "fim": s}: só esse pedaço do vídeo (--download-sections, cortes exatos);
+                       o nome ganha o sufixo " [1m05s-2m10s]" para não colidir com o vídeo inteiro
 """
 
+import math
 import optparse
 import re
 import shlex
@@ -91,6 +94,43 @@ def embutir_capa(o: dict, tem_ffmpeg: bool) -> bool:
     return not (o.get("modo") == "audio" and o.get("formato_audio") in SEM_CAPA_EMBUTIDA)
 
 
+# Trecho mais curto que isso não é pedido de trecho (um clique sem arrastar, por exemplo).
+TRECHO_MINIMO_S = 0.1
+
+
+def trecho_de(o: dict | None) -> tuple[float, float] | None:
+    """(início, fim) em segundos quando o download é só um pedaço do vídeo; None quando é ele inteiro."""
+    t = (o or {}).get("trecho")
+    if not isinstance(t, dict):
+        return None
+    try:
+        inicio, fim = float(t.get("inicio")), float(t.get("fim"))
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(inicio) and math.isfinite(fim)):
+        return None
+    inicio = max(0.0, inicio)
+    if fim - inicio < TRECHO_MINIMO_S:
+        return None
+    return round(inicio, 3), round(fim, 3)
+
+
+def _rotulo_tempo(segundos: float) -> str:
+    """65.5 → "1m05.5s", 3725 → "1h02m05s" (sem ":", que o Windows não aceita em nome de arquivo)."""
+    decimos = round(segundos * 10)
+    inteiro, decimo = divmod(decimos, 10)
+    h, resto = divmod(inteiro, 3600)
+    m, s = divmod(resto, 60)
+    seg = f"{s:02d}" + (f".{decimo}" if decimo else "")
+    return (f"{h}h{m:02d}m" if h else f"{m}m") + seg + "s"
+
+
+def sufixo_trecho(o: dict | None) -> str:
+    """" [1m05s-2m10s]" para o nome do arquivo (e o título na lista) de um trecho; "" para o vídeo inteiro."""
+    t = trecho_de(o)
+    return f" [{_rotulo_tempo(t[0])}-{_rotulo_tempo(t[1])}]" if t else ""
+
+
 def altura_maxima(o: dict) -> int:
     return ALTURAS.get(str(o.get("qualidade")), 0)
 
@@ -139,6 +179,11 @@ def argumentos(o: dict, destino: str, plataforma: str, *, ffmpeg: str, js_runtim
     yt = plataforma == "youtube"
     tem_ffmpeg = bool(ffmpeg)
     trim = max(40, min(200, 250 - len(destino or "")))
+    trecho = trecho_de(o)
+    sufixo = sufixo_trecho(o).replace("%", "%%")
+    modelo = modelo_de(o)
+    if sufixo:
+        modelo = modelo[: -len(".%(ext)s")] + sufixo + ".%(ext)s" if modelo.endswith(".%(ext)s") else modelo + sufixo
     args = [
         "--ignore-config", "--no-warnings", "--quiet", "--color", "never",
         "--no-playlist", "--no-mtime", "--windows-filenames", "--trim-filenames", str(trim),
@@ -147,7 +192,7 @@ def argumentos(o: dict, destino: str, plataforma: str, *, ffmpeg: str, js_runtim
         "--buffer-size", "1M",
         "-N", str(max(1, min(16, int(a.get("fragmentos") or o.get("fragmentos") or 4)))),
         "-P", destino,
-        "-o", nome_fixo.replace("%", "%%") + ".%(ext)s" if nome_fixo else modelo_de(o),
+        "-o", nome_fixo.replace("%", "%%") + sufixo + ".%(ext)s" if nome_fixo else modelo,
     ]
     if not yt:
         args += ["--http-chunk-size", "10M"]
@@ -170,9 +215,15 @@ def argumentos(o: dict, destino: str, plataforma: str, *, ffmpeg: str, js_runtim
         args.append("--write-thumbnail")
     if tem_ffmpeg and ("--embed-thumbnail" in args or "--write-thumbnail" in args):
         args += ["--convert-thumbnails", "jpg"]
-    if o.get("dividir_capitulos") and tem_ffmpeg:
+    if trecho:
+        # Só o pedaço pedido (o ffmpeg busca direto no ponto). Em vídeo, os cortes exatos recodificam: sem isso o
+        # começo cairia no keyframe anterior. Capítulos, SponsorBlock e "ao vivo do início" não se aplicam.
+        args += ["--download-sections", f"*{trecho[0]}-{trecho[1]}"]
+        if tem_ffmpeg and o.get("modo") != "audio":
+            args.append("--force-keyframes-at-cuts")
+    elif o.get("dividir_capitulos") and tem_ffmpeg:
         args.append("--split-chapters")
-    if o.get("ao_vivo_do_inicio"):
+    if o.get("ao_vivo_do_inicio") and not trecho:
         args += ["--live-from-start", "--no-part"]
 
     legendas = o.get("legendas") or "nao"
@@ -192,7 +243,7 @@ def argumentos(o: dict, destino: str, plataforma: str, *, ffmpeg: str, js_runtim
             args += ["--sleep-subtitles", "5"]
 
     sb = o.get("sponsorblock") or "nao"
-    if yt and sb in ("remover", "marcar"):
+    if yt and sb in ("remover", "marcar") and not trecho:
         cats = ",".join(c.strip() for c in (o.get("sponsorblock_categorias") or "").split(",") if c.strip()) or "default"
         args += ["--sponsorblock-remove" if sb == "remover" else "--sponsorblock-mark", cats]
 

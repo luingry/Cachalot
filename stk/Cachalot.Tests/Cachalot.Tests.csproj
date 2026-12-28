@@ -12,6 +12,7 @@
   <ItemGroup>
     <Reference Include="SwissTechKnife.Sdk" HintPath="..\lib\SwissTechKnife.Sdk.dll" Private="true" />
     <Reference Include="System.Net.Http" />
+    <Reference Include="System.Web.Extensions" />
     <ProjectReference Include="..\Cachalot.Module\Cachalot.Module.csproj" />
   </ItemGroup>
 </Project>

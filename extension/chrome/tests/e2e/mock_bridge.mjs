@@ -2,7 +2,7 @@
 //   node mock_bridge.mjs --port 47821 --code ABCD2345 [--version 9.9.9]
 // Implements GET /ping, GET /downloads, POST /download, POST /cookies, POST /open-folder, POST /show, POST /cancel,
 // POST /transient/{prepare,status,pcm,export,open,format,pick}, GET /transient/editor, plus test controls:
-//   GET /__log (received requests), POST /__reset, POST /__mode {"revoked":bool, "transientFormat":""|"mp3"|...}
+//   GET /__log (received requests), POST /__reset, POST /__mode {"revoked":bool, "transientFormat":""|"mp3"|..., "features":[...]}
 
 import http from "node:http";
 
@@ -17,6 +17,7 @@ const VERSION = arg("version", "9.9.9");
 
 let revoked = false;
 let transientFormat = ""; // the module's remembered section format ("" = ask)
+let features = ["section"]; // GET /ping: [] plays an older Cachalot that does not know clips
 
 // Transient mode: one job per URL; "downloads" for ~1.2 s, then serves a drum loop
 // (120 BPM, 8 bars after 0.37 s of quiet) as mono PCM s16le at 22 050 Hz.
@@ -62,7 +63,7 @@ function jobState(id) {
   return { ok: true, id, state: "pronto", progress: 100, title: job.readyTitle || "Loop de teste", duration: LOOP.length / 2 / RATE, rate: RATE, bytes: LOOP.length };
 }
 const log = [];
-const queue = new Map(); // url -> when it was sent
+const queue = new Map(); // url (a clip: url + its section) -> { url, at: when it was sent, section }
 
 function send(res, status, body) {
   const text = JSON.stringify(body);
@@ -98,6 +99,7 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === "/__mode") {
     revoked = Boolean(body?.revoked);
     if (typeof body?.transientFormat === "string") transientFormat = body.transientFormat;
+    if (Array.isArray(body?.features)) features = body.features;
     return send(res, 200, { ok: true, revoked });
   }
   // Transient mode on a file of the PC: the page Chrome opens (the extension swaps it for its editor).
@@ -112,10 +114,10 @@ const server = http.createServer(async (req, res) => {
     if (/^https?:/i.test(req.headers.origin || "")) return send(res, 403, { error: "forbidden" });
     if (!authorized) return send(res, 401, { error: "unauthorized" });
     const now = Date.now();
-    const items = [...queue.entries()].map(([u, at], index) => {
+    const items = [...queue.values()].map(({ url: u, at, section }, index) => {
       const t = (now - at) / 1000;
       const status = t < 1 ? "pendente" : t < 4 ? "baixando" : "concluido";
-      return { id: `dl-${index + 1}`, url: u, status, progress: status === "baixando" ? Math.round(((t - 1) / 3) * 1000) / 10 : status === "concluido" ? 100 : 0, title: "", speed: "1,2MiB/s", eta: "00:02", phase: "", error: "", created: at / 1000 };
+      return { id: `dl-${index + 1}`, url: u, section, status, progress: status === "baixando" ? Math.round(((t - 1) / 3) * 1000) / 10 : status === "concluido" ? 100 : 0, title: "", speed: "1,2MiB/s", eta: "00:02", phase: "", error: "", created: at / 1000 };
     });
     return send(res, 200, { items: items.reverse() });
   }
@@ -135,12 +137,13 @@ const server = http.createServer(async (req, res) => {
   if (/^https?:/i.test(entry.origin)) return send(res, 403, { error: "forbidden" });
 
   if (url.pathname === "/ping" && req.method === "GET") {
-    return send(res, 200, { app: "cachalot", version: VERSION, paired: authorized });
+    return send(res, 200, { app: "cachalot", version: VERSION, paired: authorized, features });
   }
   if (url.pathname === "/download" && req.method === "POST") {
     if (!authorized) return send(res, 401, { error: "unauthorized" });
     if (!body || !Array.isArray(body.urls) || body.urls.length === 0) return send(res, 400, { error: "urls is required" });
-    for (const u of body.urls) queue.set(u, Date.now());
+    // like the real one: a clip (section) is its own item, apart from the whole video
+    for (const u of body.urls) queue.set(body.section ? `${u} ${JSON.stringify(body.section)}` : u, { url: u, at: Date.now(), section: body.section || null });
     return send(res, 202, { ok: true, queued: body.urls.length });
   }
   if (url.pathname === "/cancel" && req.method === "POST") {

@@ -52,6 +52,9 @@ namespace Cachalot.Module.Downloads
         /// <summary>Headers captured by the browser extension (Referer, User-Agent…), kept for resume.</summary>
         public Dictionary<string, object> Headers { get; set; }
 
+        /// <summary>Only this piece of the video (the extension's clip view), kept for retry and resume; null: all of it.</summary>
+        public ClipSection Section { get; set; }
+
         public string Destination { get => _destination; set => Set(ref _destination, value ?? string.Empty); }
 
         public string Status

@@ -10,6 +10,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using SwissTechKnife.Sdk;
 using Cachalot.Module.Backend;
+using Cachalot.Module.Downloads;
 
 namespace Cachalot.Module.Bridge
 {
@@ -28,6 +29,9 @@ namespace Cachalot.Module.Bridge
 
         /// <summary>"Lembrar para este site": the module stores <see cref="AudioFormat"/> for the page's site.</summary>
         public bool RememberFormat { get; set; }
+
+        /// <summary>Only this piece of the video (the extension's clip view); null: all of it.</summary>
+        public ClipSection Section { get; set; }
     }
 
     /// <summary>An answer of the module to a bridge call: HTTP status and JSON body.</summary>
@@ -52,6 +56,9 @@ namespace Cachalot.Module.Bridge
     internal sealed class LocalBridge : IDisposable
     {
         public const int FirstPort = 47821;
+
+        /// <summary>Listed by <c>GET /ping</c>: what this module understands beyond the basics.</summary>
+        internal static readonly string[] Features = { "section" };
         public const int LastPort = 47830;
         private const int MaxBody = 4 * 1024 * 1024;
         internal const int MaxConnections = 64;
@@ -262,7 +269,12 @@ namespace Cachalot.Module.Bridge
             }
             if (request.Path == "/ping" && request.Method == "GET")
             {
-                return Json(200, new Dictionary<string, object> { ["app"] = "cachalot", ["version"] = _version, ["paired"] = paired });
+                // features: what this Cachalot understands beyond the basics ("section": a clip of a video in POST /download);
+                // the extension never sends a clip to one that would download the whole video instead.
+                return Json(200, new Dictionary<string, object>
+                {
+                    ["app"] = "cachalot", ["version"] = _version, ["paired"] = paired, ["features"] = Features,
+                });
             }
             if (request.Path == "/downloads" && request.Method == "GET")
             {
@@ -343,6 +355,7 @@ namespace Cachalot.Module.Bridge
                 Headers = body.TryGetValue("headers", out object h) ? h as Dictionary<string, object> : null,
                 AudioFormat = Str(body, "audioFormat"),
                 RememberFormat = body.TryGetValue("rememberFormat", out object r) && r is bool remember && remember,
+                Section = body.TryGetValue("section", out object section) ? ClipSection.FromJson(section) : null,
             };
             if (request.Path == "/audio-format")
             {

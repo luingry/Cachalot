@@ -373,5 +373,92 @@ class CapasSoltas(unittest.TestCase):
             self.assertEqual(servidor.limpar_capas_soltas("", inicio), [])
 
 
+
+class Trecho(unittest.TestCase):
+    """Só um pedaço do vídeo: opção "trecho" ({inicio, fim} em segundos), da extensão até o arquivo."""
+
+    def args(self, nome_fixo="", **o):
+        return opcoes_ytdlp.argumentos(opcoes_ytdlp.completar(o), r"C:	mp", "youtube", ffmpeg="ffmpeg.exe",
+                                       js_runtimes=[], nome_fixo=nome_fixo)
+
+    def test_validacao_e_sufixo(self):
+        self.assertEqual(opcoes_ytdlp.trecho_de({"trecho": {"inicio": 65.5, "fim": 130}}), (65.5, 130.0))
+        self.assertEqual(opcoes_ytdlp.trecho_de({"trecho": {"inicio": -3, "fim": 4}}), (0.0, 4.0))
+        for ruim in (None, {}, {"inicio": 5, "fim": 5}, {"inicio": 9, "fim": 2}, {"inicio": "x", "fim": 2},
+                     {"inicio": 0, "fim": float("inf")}, [1, 2]):
+            self.assertIsNone(opcoes_ytdlp.trecho_de({"trecho": ruim}), ruim)
+        self.assertEqual(opcoes_ytdlp.sufixo_trecho({"trecho": {"inicio": 65.5, "fim": 130}}), " [1m05.5s-2m10s]")
+        self.assertEqual(opcoes_ytdlp.sufixo_trecho({"trecho": {"inicio": 3725, "fim": 3730.04}}), " [1h02m05s-1h02m10s]")
+        self.assertEqual(opcoes_ytdlp.sufixo_trecho({}), "")
+
+    def test_argumentos(self):
+        video = self.args(trecho={"inicio": 10, "fim": 25.25})
+        i = video.index("--download-sections")
+        self.assertEqual(video[i + 1], "*10.0-25.25")
+        self.assertIn("--force-keyframes-at-cuts", video)
+        self.assertEqual(video[video.index("-o") + 1], "%(title).200B [0m10s-0m25.2s].%(ext)s")
+        # áudio: corte sem recodificar vídeo; nome fixo também ganha o sufixo
+        audio = self.args("Artista - Faixa", modo="audio", trecho={"inicio": 0, "fim": 30})
+        self.assertNotIn("--force-keyframes-at-cuts", audio)
+        self.assertEqual(audio[audio.index("-o") + 1], "Artista - Faixa [0m00s-0m30s].%(ext)s")
+        # capítulos, SponsorBlock e "ao vivo do início" não combinam com um trecho
+        junto = self.args(trecho={"inicio": 1, "fim": 2}, dividir_capitulos=True, sponsorblock="remover", ao_vivo_do_inicio=True)
+        for flag in ("--split-chapters", "--sponsorblock-remove", "--live-from-start"):
+            self.assertNotIn(flag, junto)
+        inteiro = self.args()
+        self.assertNotIn("--download-sections", inteiro)
+        y = opcoes_ytdlp.ydl_opts(video, [])
+        self.assertTrue(y["force_keyframes_at_cuts"])
+        faixas = list(y["download_ranges"]({"duration": 60}, None))  # interpretado pelo próprio yt-dlp
+        self.assertEqual((faixas[0]["start_time"], faixas[0]["end_time"]), (10.0, 25.25))
+
+    def test_fila_distingue_trechos(self):
+        import servidor
+        url = "https://www.youtube.com/watch?v=abcdefghijk"
+        ids = []
+        try:
+            ids.append(servidor.criar_download(url, r"C:	mp", {"modo": "video"}))
+            self.assertTrue(servidor.ja_na_fila(url))
+            trecho = {"modo": "video", "trecho": {"inicio": 5, "fim": 9}}
+            self.assertFalse(servidor.ja_na_fila(url, trecho))
+            ids.append(servidor.criar_download(url, r"C:	mp", trecho))
+            self.assertEqual(servidor.downloads[ids[-1]]["trecho"], [5.0, 9.0])
+            self.assertTrue(servidor.ja_na_fila(url, trecho))
+            self.assertFalse(servidor.ja_na_fila(url, {"trecho": {"inicio": 5, "fim": 10}}))
+        finally:
+            for i in ids:
+                servidor.downloads.pop(i, None)
+                servidor.controles.pop(i, None)
+
+    def test_corte_com_ffmpeg(self):
+        import asyncio
+        import subprocess
+        import tempfile
+        import servidor
+        ff = dependencias.ffmpeg()
+        if not ff:
+            self.skipTest("sem ffmpeg")
+        with tempfile.TemporaryDirectory() as pasta:
+            origem = os.path.join(pasta, "Clipe.mp4")
+            subprocess.run([ff, "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=160x90:rate=25:duration=6",
+                            "-f", "lavfi", "-i", "sine=frequency=440:duration=6", "-c:v", "libx264", "-g", "250",
+                            "-c:a", "aac", "-shortest", origem], check=True)
+            o = {"trecho": {"inicio": 1.5, "fim": 3.5}}
+            dl_id = servidor.criar_download("https://cdn.exemplo.com/Clipe.mp4", pasta, o)
+            servidor.downloads[dl_id]["arquivo"] = origem
+            try:
+                with mock.patch.object(servidor, "broadcast", new=mock.AsyncMock()):
+                    asyncio.run(servidor.cortar_trecho(dl_id, servidor.controles[dl_id], o))
+                saida = servidor.downloads[dl_id]["arquivo"]
+                self.assertEqual(os.path.basename(saida), "Clipe [0m01.5s-0m03.5s].mp4")
+                self.assertFalse(os.path.exists(origem))
+                sonda = subprocess.run([ff, "-i", saida], capture_output=True, text=True).stderr
+                duracao = [l for l in sonda.splitlines() if "Duration:" in l][0].split("Duration:")[1].split(",")[0].strip()
+                h, m, seg = duracao.split(":")
+                self.assertAlmostEqual(int(h) * 3600 + int(m) * 60 + float(seg), 2.0, delta=0.15)
+            finally:
+                servidor.downloads.pop(dl_id, None)
+                servidor.controles.pop(dl_id, None)
+
 if __name__ == "__main__":
     unittest.main()
