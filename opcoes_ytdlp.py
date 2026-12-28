@@ -61,11 +61,12 @@ MODELOS = {
 
 UA_PADRAO = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36"
 
-# Nunca aceitas nas flags extras: executam programas ou trocam o motor de download.
+# Nunca aceitas nas flags extras: executam programas, carregam código ou trocam o motor de download. Basta um nome de
+# cada opção: os sinônimos e as abreviações são resolvidos pelo próprio parser do yt-dlp.
 _FLAGS_BLOQUEADAS = {
-    "--exec", "--exec-before-download", "--external-downloader", "--downloader", "--external-downloader-args",
-    "--downloader-args", "--config-location", "--config-locations", "--alias", "--print-to-file", "--batch-file",
-    "-a", "--load-info-json", "--update", "-U", "--update-to",
+    "--exec", "--exec-before-download", "--downloader", "--downloader-args", "--config-locations", "--alias",
+    "--print-to-file", "--batch-file", "--load-info-json", "--update", "--update-to", "--netrc-cmd", "--plugin-dirs",
+    "--ffmpeg-location", "--use-postprocessor",
 }
 
 ALTURAS = {"2160": 2160, "1440": 1440, "1080": 1080, "720": 720, "480": 480, "360": 360}
@@ -234,25 +235,72 @@ def argumentos(o: dict, destino: str, plataforma: str, *, ffmpeg: str, js_runtim
     return args
 
 
+def _flag_bloqueada(opcao, valores: list[str]) -> bool:
+    nomes = {*opcao._long_opts, *opcao._short_opts}
+    if nomes & _FLAGS_BLOQUEADAS:
+        return True
+    return "--js-runtimes" in nomes and any(":" in v for v in valores)  # RUNTIME:CAMINHO; só o nome pode
+
+
 def flags_extras_validas(texto: str) -> list[str]:
-    """Divide as flags extras e tira as proibidas; levanta ValueError com o motivo quando inválidas."""
+    """
+    Divide as flags extras e tira as proibidas (com os argumentos delas); levanta ValueError com o motivo quando
+    inválidas. Lê como o yt-dlp vai ler: abreviações, --nome=valor, letras juntas (-xk) e número de argumentos.
+    """
     if not (texto or "").strip():
         return []
     try:
         partes = shlex.split(texto, posix=True)
     except ValueError as e:
         raise ValueError(f"Flags extras com aspas desbalanceadas: {e}")
-    limpas = []
-    pular = False
-    for p in partes:
-        if pular:
-            pular = False
-            continue
-        base = p.split("=", 1)[0]
-        if base in _FLAGS_BLOQUEADAS:
-            pular = "=" not in p
-            continue
-        limpas.append(p)
+    parser = yt_dlp.options.create_parser()
+    limpas: list[str] = []
+
+    def argumentos_de(opcao, ja_tem: bool) -> list[str]:
+        n = (opcao.nargs if opcao.takes_value() else 0) - ja_tem
+        tirados = partes[:max(0, n)]
+        del partes[:max(0, n)]
+        return tirados
+
+    while partes:
+        p = partes.pop(0)
+        if p == "--":
+            limpas += [p, *partes]
+            break
+        if p.startswith("--"):
+            nome, igual, valor = p.partition("=")
+            try:
+                opcao = parser._long_opt[parser._match_long_opt(nome)]
+            except optparse.AmbiguousOptionError as e:
+                if not any(_flag_bloqueada(parser._long_opt[n], []) for n in e.possibilities):
+                    limpas.append(p)
+                continue
+            except optparse.BadOptionError:  # desconhecida: quem recusa é o yt-dlp
+                limpas.append(p)
+                continue
+            valores = argumentos_de(opcao, bool(igual))
+            if not _flag_bloqueada(opcao, [valor, *valores]):
+                limpas += [p, *valores]
+        elif p.startswith("-") and p != "-":
+            letras, valores = "-", []
+            for i, letra in enumerate(p[1:], 1):
+                opcao = parser._short_opt.get("-" + letra)
+                resto = p[i + 1:]
+                if opcao is None:
+                    letras += letra + resto
+                    break
+                recebe = opcao.takes_value()
+                valores = argumentos_de(opcao, bool(resto)) if recebe else []
+                if _flag_bloqueada(opcao, [resto, *valores]):
+                    valores = []
+                else:
+                    letras += letra + (resto if recebe else "")
+                if recebe:
+                    break
+            if len(letras) > 1:
+                limpas += [letras, *valores]
+        else:
+            limpas.append(p)
     return limpas
 
 

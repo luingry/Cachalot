@@ -361,7 +361,7 @@ namespace Cachalot.Module.Downloads
                 List<IntPtr> before = bringForward ? ExplorerWindow.Snapshot() : null;
                 if (!string.IsNullOrEmpty(item.FilePath) && File.Exists(item.FilePath))
                 {
-                    Process.Start(new ProcessStartInfo("explorer.exe", "/select,\"" + item.FilePath + "\"") { UseShellExecute = false });
+                    Process.Start(RevealCommand(item.FilePath));
                     if (bringForward)
                     {
                         ExplorerWindow.BringForward(before, Path.GetFileName(Path.GetDirectoryName(item.FilePath)), _context.Dispatcher);
@@ -386,6 +386,7 @@ namespace Cachalot.Module.Downloads
             return false;
         }
 
+        /// <summary>Opens media in its default app; any other type is only shown in its folder.</summary>
         public bool OpenFile(DownloadItem item)
         {
             if (string.IsNullOrEmpty(item.FilePath) || !File.Exists(item.FilePath))
@@ -394,7 +395,7 @@ namespace Cachalot.Module.Downloads
             }
             try
             {
-                Process.Start(new ProcessStartInfo(item.FilePath) { UseShellExecute = true });
+                Process.Start(OpenCommand(item.FilePath));
                 return true;
             }
             catch (Exception error) when (error is System.ComponentModel.Win32Exception || error is InvalidOperationException)
@@ -403,6 +404,12 @@ namespace Cachalot.Module.Downloads
                 return false;
             }
         }
+
+        internal static ProcessStartInfo OpenCommand(string file) =>
+            MediaFiles.IsMedia(file) ? new ProcessStartInfo(file) { UseShellExecute = true } : RevealCommand(file);
+
+        private static ProcessStartInfo RevealCommand(string file) =>
+            new ProcessStartInfo("explorer.exe", "/select,\"" + file + "\"") { UseShellExecute = false };
 
         public void OpenLog()
         {
@@ -692,7 +699,8 @@ namespace Cachalot.Module.Downloads
         private void LoadThumbnail(DownloadItem item)
         {
             string source = item.Thumb;
-            ThumbnailLoader.LoadAsync(source).ContinueWith(task =>
+            string folder = string.IsNullOrEmpty(item.Destination) ? DefaultFolder : item.Destination;
+            ThumbnailLoader.LoadAsync(source, folder, _context.DataDirectory).ContinueWith(task =>
             {
                 if (task.Status == TaskStatus.RanToCompletion && task.Result != null)
                 {

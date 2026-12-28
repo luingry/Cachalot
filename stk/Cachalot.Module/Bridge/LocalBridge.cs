@@ -46,7 +46,7 @@ namespace Cachalot.Module.Bridge
     /// <summary>
     /// Tiny HTTP server on 127.0.0.1 (47821–47830) for the Chrome extension: <c>GET /ping</c>, <c>GET /downloads</c>,
     /// <c>POST /download</c>, <c>POST /audio-format</c>, <c>POST /cookies</c>, <c>POST /open-folder</c>, <c>POST /show</c>, <c>POST /cancel</c> and the transient mode's <c>POST /transient/{prepare,status,pcm,export,open,format,pick}</c> (and the page on <c>GET /transient/editor</c>). A raw socket instead of HttpListener so no URL reservation or admin rights are needed.
-    /// Every POST needs the pairing code shown in the settings; requests from web pages (http/https origins) are refused.
+    /// Every POST needs the pairing code shown in the settings; only extension origins (or none) and a loopback Host are answered.
     /// Idle cost: one pending accept, no polling.
     /// </summary>
     internal sealed class LocalBridge : IDisposable
@@ -54,6 +54,8 @@ namespace Cachalot.Module.Bridge
         public const int FirstPort = 47821;
         public const int LastPort = 47830;
         private const int MaxBody = 4 * 1024 * 1024;
+        internal const int MaxConnections = 64;
+        private static readonly TimeSpan WriteTimeout = TimeSpan.FromSeconds(60);
 
         private readonly Func<string> _code;
         private readonly string _version;
@@ -61,6 +63,7 @@ namespace Cachalot.Module.Bridge
         private TcpListener _listener;
         private CancellationTokenSource _stop;
         private long _lastPairedTicks;
+        private int _connections;
 
         public LocalBridge(Func<string> code, string version, IModuleLog log)
         {
@@ -68,6 +71,9 @@ namespace Cachalot.Module.Bridge
             _version = version;
             _log = log;
         }
+
+        /// <summary>How long a client has to send its whole request.</summary>
+        internal TimeSpan ReadTimeout { get; set; } = TimeSpan.FromSeconds(10);
 
         /// <summary>Last request carrying the right pairing code (UTC; MinValue when none yet): the extension is installed and paired.</summary>
         public DateTime LastPairedContact => new DateTime(Interlocked.Read(ref _lastPairedTicks), DateTimeKind.Utc);
@@ -128,7 +134,8 @@ namespace Cachalot.Module.Bridge
                 _listener = listener;
                 Port = port;
                 _stop = new CancellationTokenSource();
-                Task.Run(() => AcceptLoopAsync(listener, _stop.Token));
+                CancellationToken token = _stop.Token;
+                Task.Run(() => AcceptLoopAsync(listener.AcceptTcpClientAsync, Accepted, token));
                 _log.Info($"Cachalot bridge listening on 127.0.0.1:{port}.");
                 return;
             }
@@ -152,29 +159,50 @@ namespace Cachalot.Module.Bridge
 
         public void Dispose() => Stop();
 
-        private async Task AcceptLoopAsync(TcpListener listener, CancellationToken token)
+        /// <summary>Hands over each connection until stopped; one failed accept (the client gave up) does not end the loop.</summary>
+        internal static async Task AcceptLoopAsync(Func<Task<TcpClient>> accept, Action<TcpClient> accepted, CancellationToken token)
         {
             while (!token.IsCancellationRequested)
             {
                 TcpClient client;
                 try
                 {
-                    client = await listener.AcceptTcpClientAsync().ConfigureAwait(false);
+                    client = await accept().ConfigureAwait(false);
                 }
-                catch (Exception error) when (error is ObjectDisposedException || error is SocketException || error is InvalidOperationException)
+                catch (SocketException)
+                {
+                    await Task.Delay(100).ConfigureAwait(false);
+                    continue;
+                }
+                catch (Exception error) when (error is ObjectDisposedException || error is InvalidOperationException)
                 {
                     return;
                 }
-                _ = Task.Run(() => HandleAsync(client));
+                accepted(client);
             }
+        }
+
+        private void Accepted(TcpClient client)
+        {
+            if (Interlocked.Increment(ref _connections) > MaxConnections)
+            {
+                Interlocked.Decrement(ref _connections);
+                client.Close();
+                return;
+            }
+            Task.Run(async () =>
+            {
+                try { await HandleAsync(client).ConfigureAwait(false); }
+                finally { Interlocked.Decrement(ref _connections); }
+            });
         }
 
         private async Task HandleAsync(TcpClient client)
         {
             using (client)
+            // Closing the client is what ends a pending ReadAsync/WriteAsync: the socket timeouts do not apply to them.
+            using (var limit = new Timer(_ => client.Close(), null, ReadTimeout, Timeout.InfiniteTimeSpan))
             {
-                client.ReceiveTimeout = 10000;
-                client.SendTimeout = 10000;
                 NetworkStream stream = client.GetStream();
                 Request request;
                 try
@@ -189,6 +217,7 @@ namespace Cachalot.Module.Bridge
                 {
                     return;
                 }
+                limit.Change(Timeout.Infinite, Timeout.Infinite); // the answer may wait for the backend or for the user
                 Response response;
                 try
                 {
@@ -199,6 +228,7 @@ namespace Cachalot.Module.Bridge
                     _log.Error("Cachalot bridge request failed.", error);
                     response = Json(500, new Dictionary<string, object> { ["error"] = error.Message });
                 }
+                limit.Change(WriteTimeout, Timeout.InfiniteTimeSpan);
                 try
                 {
                     await WriteResponseAsync(stream, request, response).ConfigureAwait(false);
@@ -211,13 +241,13 @@ namespace Cachalot.Module.Bridge
 
         private async Task<Response> RouteAsync(Request request)
         {
+            if (!IsAllowedOrigin(request.Origin) || !IsLoopbackHost(request.Host))
+            {
+                return Json(403, new Dictionary<string, object> { ["error"] = "forbidden" });
+            }
             if (request.Method == "OPTIONS")
             {
                 return new Response(204, (string)null);
-            }
-            if (IsWebPage(request.Origin))
-            {
-                return Json(403, new Dictionary<string, object> { ["error"] = "forbidden" });
             }
             if (request.Method == "GET" && request.Path == LocalTransient.EditorPath)
             {
@@ -398,10 +428,21 @@ namespace Cachalot.Module.Bridge
             return diff == 0;
         }
 
-        /// <summary>Extensions call from chrome-extension:// (or no Origin from the service worker); websites never may.</summary>
-        internal static bool IsWebPage(string origin) =>
-            !string.IsNullOrEmpty(origin) && (origin.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
-                                              origin.StartsWith("https://", StringComparison.OrdinalIgnoreCase));
+        /// <summary>Extensions call from chrome-extension:// (or no Origin from the service worker); nothing else may.</summary>
+        internal static bool IsAllowedOrigin(string origin) =>
+            string.IsNullOrEmpty(origin) || origin.StartsWith("chrome-extension://", StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>The Host header names this PC (127.0.0.1, localhost or [::1], with or without a port).</summary>
+        internal static bool IsLoopbackHost(string host)
+        {
+            string name = (host ?? string.Empty).Trim();
+            int port = name.LastIndexOf(':');
+            if (port > name.LastIndexOf(']'))
+            {
+                name = name.Substring(0, port);
+            }
+            return name == "127.0.0.1" || name == "[::1]" || name.Equals("localhost", StringComparison.OrdinalIgnoreCase);
+        }
 
         private static List<Dictionary<string, object>> Cookies(Dictionary<string, object> body)
         {
@@ -429,6 +470,7 @@ namespace Cachalot.Module.Bridge
             public string Method;
             public string Path;
             public string Origin;
+            public string Host;
             public string Authorization;
             public byte[] Body = new byte[0];
         }
@@ -502,6 +544,10 @@ namespace Cachalot.Module.Bridge
                 {
                     request.Origin = value;
                 }
+                else if (name == "host")
+                {
+                    request.Host = value;
+                }
                 else if (name == "authorization")
                 {
                     request.Authorization = value;
@@ -538,7 +584,7 @@ namespace Cachalot.Module.Bridge
             head.Append(response.ContentType != null ? "Content-Type: " + response.ContentType + "\r\n" : response.Binary != null ?"Content-Type: application/octet-stream\r\n" : "Content-Type: application/json; charset=utf-8\r\n");
             head.Append("Content-Length: ").Append(payload.Length).Append("\r\n");
             head.Append("Cache-Control: no-store\r\nConnection: close\r\n");
-            if (!string.IsNullOrEmpty(request.Origin) && !IsWebPage(request.Origin))
+            if (!string.IsNullOrEmpty(request.Origin) && IsAllowedOrigin(request.Origin))
             {
                 head.Append("Access-Control-Allow-Origin: ").Append(request.Origin).Append("\r\n");
                 head.Append("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n");

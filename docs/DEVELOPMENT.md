@@ -17,6 +17,7 @@ Arquitetura, build, releases e variáveis do backend. Para usar o Cachalot, veja
 | `servidor.py` | Backend: WebSocket, fila (`Agendador`), motores e reservas |
 | `fontes.py`, `nativos.py`, `opcoes_ytdlp.py`, `diagnostico.py` | Reconhecimento, extratores próprios, opções do yt-dlp, erros |
 | `direto.py`, `galerias.py`, `torrents.py`, `sniffer.py`, `dependencias.py` | Motores HTTP, gallery-dl, libtorrent, navegador invisível, instalação sob demanda |
+| `sessao.py`, `tipos_arquivo.py` | Quem pode conectar no servidor; o que é mídia e a marca de origem dos demais arquivos |
 | `transientes.py` | Modo transiente: cache do áudio, PCM para a análise, corte das seções em WAV |
 | `stk/Cachalot.Module` | Módulo WPF (.NET Framework 4.8): página, configurações, ponte da extensão, canais, atalho |
 | `stk/Cachalot.DevHost` | Roda o módulo fora do host; `--snapshot <pasta>` renderiza a UI |
@@ -115,15 +116,40 @@ powershell -File stk/scripts/update-sdk.ps1 -HostRepo ..\SwissTechKnife
 
 ## Variáveis do `servidor.py`
 
-Todas opcionais:
+Todas opcionais, menos `VDGET_TOKEN` no modo módulo:
 
 | Variável | Efeito |
 |---|---|
-| `VDGET_HOSTED=1` | Modo módulo: não mexe em janelas da versão avulsa |
+| `VDGET_HOSTED=1` | Modo módulo: não mexe em janelas da versão avulsa; exige `VDGET_TOKEN` |
+| `VDGET_TOKEN` | Token da conexão, criado pelo módulo a cada início (ver *Conexão com o servidor*). Lido e apagado do ambiente na partida |
 | `VDGET_HOST` / `VDGET_PORT` | Endereço e porta do WebSocket (padrão `localhost:8765`) |
 | `VDGET_IDLE_SECONDS` | Segundos sem atividade até fechar (padrão 180; `0` desliga) |
 | `VDGET_DOWNLOADS` / `VDGET_DATA` | Pasta de downloads padrão / pasta gravável (cookies, histórico do gallery-dl, metadados de torrent) |
 | `VDGET_SNIFFER=0` / `VDGET_AUTO_UPDATE=0` | Desligam o navegador invisível / a atualização diária do yt-dlp |
+
+## Conexão com o servidor
+
+`sessao.py` decide quem conecta no WebSocket, antes de o `handler` rodar; quem não passa recebe 403. Cada início tem
+um token novo de 32 bytes, que nunca vai para a linha de comando nem para log.
+
+- **Módulo:** `BackendHost` cria o token, passa em `VDGET_TOKEN` e o manda no cabeçalho `X-Cachalot-Token`. `Origin`
+  presente é recusado. Sem token o `servidor.py` sai com erro.
+- **Versão avulsa:** o servidor cria o token e, já com a porta aberta, grava `vdget_sessao.js` ao lado do `index.html`
+  (fora do git). A página aberta como arquivo carrega esse script a cada tentativa de conexão; ele só entrega o token se
+  `location.pathname` for o do próprio `index.html`. A página do `controlador.py` (porta 8764) pede o token em
+  `GET /api/sessao`. Origens aceitas: página do disco (`file://`/`null`) e as do painel.
+- **Os dois:** `Host` precisa ser deste PC com a porta exata.
+
+Outras regras do que vem de fora: `tipos_arquivo.py` (o que abre no app padrão e o que só é mostrado na pasta e leva
+`Zone.Identifier`; mesma lista em `Downloads/MediaFiles.cs`), `thumb_segura` (miniaturas só http/https/data) e
+`flags_extras_validas` (flags do yt-dlp).
+
+## Versões dos pacotes
+
+`dependencias.VERSOES` fixa o que é instalado pelo pip, sempre com `--only-binary :all:`; o `websockets` se repete em
+`iniciar.bat` e `PrivateRuntime.cs` (um teste compara). O `yt-dlp` fica sem versão e se atualiza todo dia. Ao subir uma
+versão, conferir no PyPI os wheels de Windows para cada Python aceito (3.10+; o próprio é o 3.14) e a faixa de
+`curl-cffi` que o yt-dlp aceita. O `gallery-dl` acompanha mudanças dos sites: subir junto com as releases.
 
 ## Versão avulsa (navegador)
 

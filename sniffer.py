@@ -32,6 +32,8 @@ import time
 import urllib.request
 from urllib.parse import urljoin, urlparse
 
+import dependencias
+
 _DIR = os.path.dirname(os.path.abspath(__file__))
 # VDGET_DATA: pasta gravável fora do código (módulo do SwissTechKnife, cuja pasta de instalação
 # é substituída a cada atualização).
@@ -88,7 +90,6 @@ _ARGS_LANCAMENTO = [
     "--autoplay-policy=no-user-gesture-required",
     "--mute-audio",
     "--disable-blink-features=AutomationControlled",
-    "--disable-features=IsolateOrigins,site-per-process",
     "--no-first-run",
     "--no-default-browser-check",
 ]
@@ -120,7 +121,7 @@ def sniffer_disponivel() -> bool:
 
 
 def _instalar_pacote_playwright() -> None:
-    subprocess.check_call([sys.executable, "-m", "pip", "install", "playwright", "-q"])
+    dependencias.instalar_pacote("playwright")
 
 
 def _ler_cache() -> dict:
@@ -622,7 +623,7 @@ async def gerar_thumbnail_ffmpeg(manifesto: str, headers: dict, *, timeout_s: fl
 
 
 # ── Núcleo: navega, provoca o player, intercepta o manifesto ──────────────────
-async def _descobrir_manifesto_impl(url: str, reportar, timeout_s: float) -> dict | None:
+async def _descobrir_manifesto_impl(url: str, reportar, timeout_s: float, ignorar_tls: bool = False) -> dict | None:
     # Pré-condição: quem chamou (`descobrir_manifesto`) já garantiu as dependências ANTES
     # de entrar no orçamento de tempo do sniff — não repetimos a instalação aqui (2 do
     # relatório de revisão / ERRORS.md: pip install + download do Chromium não podem
@@ -653,7 +654,7 @@ async def _descobrir_manifesto_impl(url: str, reportar, timeout_s: float) -> dic
             user_agent=UA_DESKTOP,
             locale="pt-BR",
             timezone_id="America/Sao_Paulo",
-            ignore_https_errors=True,
+            ignore_https_errors=ignorar_tls,  # só com "Ignorar certificados" ligado nas configurações
         )
         tarefas_resposta: set[asyncio.Task] = set()
         page = None
@@ -803,7 +804,7 @@ async def _descobrir_manifesto_impl(url: str, reportar, timeout_s: float) -> dic
 TIMEOUT_PREPARO_DEPENDENCIAS_S = 300.0
 
 
-async def descobrir_manifesto(url: str, *, timeout_s: float = 45.0, reportar=None) -> dict | None:
+async def descobrir_manifesto(url: str, *, timeout_s: float = 45.0, reportar=None, ignorar_tls: bool = False) -> dict | None:
     """
     Contrato público (1.1 do plano). Nunca levanta exceção para fora: qualquer erro
     interno (Playwright ausente, timeout, crash do navegador, etc.) vira None + log,
@@ -825,7 +826,7 @@ async def descobrir_manifesto(url: str, *, timeout_s: float = 45.0, reportar=Non
             return None
 
         return await asyncio.wait_for(
-            _descobrir_manifesto_impl(url, reportar, timeout_s), timeout=timeout_s
+            _descobrir_manifesto_impl(url, reportar, timeout_s, ignorar_tls), timeout=timeout_s
         )
     except asyncio.TimeoutError:
         print(f"[sniffer] tempo esgotado ({timeout_s}s) para {url}")

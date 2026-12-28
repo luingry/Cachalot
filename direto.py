@@ -21,6 +21,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+import tipos_arquivo
+
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36"
 SEGMENTO_MIN = 10 * 1024 * 1024
 BLOCO = 256 * 1024
@@ -270,6 +272,7 @@ class DownloadDireto:
             os.remove(parte)
             raise FalhaDireta("O servidor devolveu uma página HTML em vez do arquivo.")
         final = caminho_livre(destino)
+        tipos_arquivo.marcar_origem(parte, self.url, final)
         os.replace(parte, final)
         try:
             os.remove(estado_path)

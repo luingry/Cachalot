@@ -5,6 +5,30 @@ Antes de investigar um erro novo, consulte esta lista.
 
 ---
 
+## -34. Regras de acesso do servidor, da ponte e dos arquivos baixados (2.8.1)
+
+**O que mudou:** o servidor só conversa com quem apresenta o token do início atual, a ponte só com a extensão, e o que
+vem de páginas (miniaturas, tipos de arquivo) passa por uma regra única. Detalhes em `docs/DEVELOPMENT.md` (*Conexão
+com o servidor* e *Versões dos pacotes*).
+**Ao mexer, lembre:**
+- `VDGET_TOKEN` sai do `os.environ` na primeira linha útil do `servidor.py`, antes do pip: subprocesso nenhum o herda.
+- O `vdget_sessao.js` só é gravado depois de a porta abrir; senão um segundo servidor, que falha na porta, trocaria o
+  token do primeiro e a página ficaria em "desconectado". A página relê o arquivo a cada tentativa.
+- O caminho em `location.pathname` varia por navegador (maiúsculas, `%20` ou espaço, `%C3` ou `%c3`): `_grafias` aceita
+  todas as formas. Sintoma de caminho diferente (unidade mapeada, link simbólico): aviso "O servidor não reconheceu
+  este index.html".
+- Uma aba da versão avulsa aberta antes da atualização precisa ser recarregada uma vez.
+- `client.ReceiveTimeout` não vale para `ReadAsync` no .NET Framework: na ponte, quem encerra uma leitura parada é um
+  `Timer` que fecha o cliente. `AcceptTcpClientAsync` pode falhar com `SocketException` por causa de um cliente que
+  desistiu; o laço continua.
+- Fluxos NTFS (`arquivo:Zone.Identifier`) não existem em FAT/exFAT: gravar é melhor esforço e nunca derruba o download.
+- O `optparse` do yt-dlp aceita abreviações, `--nome=valor` e letras juntas: comparar flags por nome não basta, use o
+  parser dele (`flags_extras_validas`).
+- O navegador invisível não relaxa mais isolamento de sites nem certificados; *Ignorar certificados* das configurações
+  continua valendo para ele.
+
+---
+
 ## -33. Usuário novo: instalou o Python e o Cachalot ficava em "O Cachalot não respondeu. Tente de novo."
 
 **Sintoma:** numa máquina sem Python, o usuário instalava o Python pedido pela tela "Python ausente" e, ao baixar,

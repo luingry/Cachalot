@@ -11,7 +11,7 @@ Fila: N downloads ao mesmo tempo, limite e intervalo por site, novas tentativas 
 transitórias, pausar/retomar/cancelar de verdade. Nada roda à toa: o agendador só acorda por evento
 (novo item, item terminou, espera vencida).
 
-Instale dependências: pip install websockets "yt-dlp[default,curl-cffi]"
+Dependências (websockets e yt-dlp): instaladas sozinhas no primeiro início, nas versões de dependencias.py.
 """
 
 import asyncio
@@ -32,6 +32,10 @@ import uuid
 from datetime import datetime
 from urllib.parse import unquote, urlparse
 
+# Token da conexão criado pelo módulo (ver sessao.py). Sai do ambiente antes de qualquer subprocesso: pip, ffmpeg,
+# gallery-dl e afins não o herdam.
+_TOKEN_DO_MODULO = os.environ.pop("VDGET_TOKEN", "")
+
 # O Python embutido que o módulo baixa (python3XX._pth) não põe a pasta do script no sys.path: sem isto os
 # motores irmãos (dependencias, fontes, …) não seriam encontrados.
 _PASTA_BACKEND = os.path.dirname(os.path.abspath(__file__))
@@ -47,16 +51,14 @@ except Exception:
     pass
 
 
+import dependencias
+
 # ── Auto-instala dependências ─────────────────────────────────────────────────
-def instalar(pacote):
-    subprocess.check_call([sys.executable, "-m", "pip", "install", pacote, "-q"])
-
-
 try:
     import websockets
 except ImportError:
     print("[*] Instalando websockets...")
-    instalar("websockets")
+    dependencias.instalar_pacote("websockets")
     import websockets
 
 try:
@@ -64,17 +66,18 @@ try:
     from yt_dlp.utils import DownloadCancelled
 except ImportError:
     print("[*] Instalando yt-dlp...")
-    instalar("yt-dlp[default,curl-cffi]")
+    dependencias.instalar_pacote(dependencias.YTDLP)
     import yt_dlp
     from yt_dlp.utils import DownloadCancelled
 
-import dependencias
 import diagnostico
 import direto
 import fontes
 import galerias
 import nativos
 import opcoes_ytdlp
+import sessao
+import tipos_arquivo
 import torrents
 import transientes
 
@@ -107,11 +110,19 @@ def strip_ansi(text) -> str:
     return ANSI_ESCAPE.sub("", str(text)).strip()
 
 
+def thumb_segura(valor) -> str:
+    """Miniatura que veio de uma página: só http(s) e data:image. Caminhos (locais ou de rede) nunca vêm de fora."""
+    t = str(valor or "").strip()
+    if t.startswith("//"):
+        t = "https:" + t
+    return t if t.lower().startswith(("http://", "https://", "data:image/")) else ""
+
+
 def melhor_thumbnail(info: dict | None) -> str:
     """URL da melhor miniatura disponível no dict retornado pelo yt-dlp."""
     if not info:
         return ""
-    t = (info.get("thumbnail") or "").strip()
+    t = thumb_segura(info.get("thumbnail"))
     if t:
         return t
     thumbs = info.get("thumbnails") or []
@@ -124,7 +135,7 @@ def melhor_thumbnail(info: dict | None) -> str:
         except (TypeError, ValueError):
             return 0
 
-    return (max(thumbs, key=area).get("url") or "").strip()
+    return thumb_segura(max(thumbs, key=area).get("url"))
 
 
 def _str_lista_ou_valor(val) -> str:
@@ -488,32 +499,13 @@ def abrir_pasta(pasta: str) -> bool:
     return True
 
 
-# Extensões que o Cachalot de fato produz. Caminho vindo do cliente só é aberto com o app padrão se casar
-# com esta lista — evita que uma página local transforme o servidor num "abra este .exe pra mim".
-_EXTS_MIDIA_ABRIVEL = frozenset({
-    ".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v", ".flv", ".ts",
-    ".mp3", ".m4a", ".opus", ".ogg", ".oga", ".wav", ".flac", ".aac", ".wma",
-    ".jpg", ".jpeg", ".png", ".gif", ".webp", ".pdf", ".epub",
-})
-
-
-def caminho_midia_do_cliente(caminho: str) -> str:
-    c = (caminho or "").strip()
-    if not c:
-        return ""
-    try:
-        c = os.path.abspath(c)
-    except (OSError, ValueError):
-        return ""
-    if not os.path.isfile(c) or os.path.splitext(c)[1].lower() not in _EXTS_MIDIA_ABRIVEL:
-        return ""
-    return c
-
-
 def abrir_arquivo_com_app_padrao(caminho: str) -> bool:
+    """Abre mídia no app padrão. Qualquer outro tipo (extensões em tipos_arquivo.py) só é mostrado na pasta."""
     if not caminho or not os.path.isfile(caminho):
         return False
     caminho = os.path.abspath(caminho)
+    if not tipos_arquivo.e_midia(caminho):
+        return revelar_pasta_do_arquivo(caminho)
     if platform.system() == "Windows":
         os.startfile(caminho)
     elif platform.system() == "Darwin":
@@ -634,7 +626,7 @@ def atualizar_yt_dlp_em_segundo_plano() -> None:
     def _atualizar():
         try:
             r = subprocess.run(
-                [sys.executable, "-m", "pip", "install", "-U", "-q", "--disable-pip-version-check", "yt-dlp[default,curl-cffi]"],
+                dependencias.comando_pip(dependencias.YTDLP, atualizar=True),
                 capture_output=True, text=True, timeout=600, creationflags=_subprocess_flags_windows_silencioso(),
             )
             if r.returncode == 0:
@@ -672,7 +664,7 @@ def impersonate_disponivel() -> bool:
         return True
     except Exception:
         try:
-            instalar("curl-cffi")
+            dependencias.instalar_pacote("curl-cffi")
             return True
         except Exception:
             return False
@@ -1448,6 +1440,7 @@ async def baixar_ytdlp(dl_id: str, ctl: Controle, url: str, destino: str, o: dic
                 return False
             if not caminho and resultado and resultado.get("_type") == "playlist":
                 caminho = destino
+            tipos_arquivo.marcar_origem(caminho, url)
             await atualizar(dl_id, arquivo=caminho or "",
                             titulo=downloads[dl_id]["titulo"] if downloads[dl_id]["titulo"] != url else
                             ((resultado or {}).get("title") or url),
@@ -1589,7 +1582,7 @@ async def baixar_nativo(dl_id: str, ctl: Controle, extrator, url: str, destino: 
     if dl_id not in downloads:
         return False
     titulo = res.titulo or downloads[dl_id]["titulo"]
-    thumb = res.thumb or next((m.url for m in res.midias if m.tipo == "imagem"), "")
+    thumb = thumb_segura(res.thumb) or thumb_segura(next((m.url for m in res.midias if m.tipo == "imagem"), ""))
     await atualizar(dl_id, titulo=titulo, thumb=thumb, fase="")
     base = sanitizar_nome_arquivo(titulo or chave or "midia", 150)
     total = len(res.midias)
@@ -1620,7 +1613,9 @@ async def baixar_ytdlp_de_manifesto(dl_id, ctl, manifesto, destino, o, nome, hea
     def _baixar():
         with yt_dlp.YoutubeDL(opts) as ydl:
             r = ydl.extract_info(manifesto, download=True)
-            return caminho_arquivo_baixado(ydl, r)
+            caminho = caminho_arquivo_baixado(ydl, r)
+            tipos_arquivo.marcar_origem(caminho, manifesto)
+            return caminho
 
     try:
         return await loop.run_in_executor(None, _baixar)
@@ -1688,7 +1683,7 @@ async def baixar_direto(dl_id: str, ctl: Controle, url: str, destino: str, o: di
     nome = direto.nome_da_url(url)
     ext = fontes.extensao_url(url)
     await atualizar(dl_id, motor="direto", titulo=nome or url, plataforma=downloads[dl_id].get("plataforma") or fontes.dominio_raiz(fontes.host_de(url)),
-                    thumb=url if ext in ("jpg", "jpeg", "png", "gif", "webp") else "")
+                    thumb=thumb_segura(url) if ext in ("jpg", "jpeg", "png", "gif", "webp") else "")
     caminho = await baixar_http(dl_id, ctl, url, destino, "", o.get("cabecalhos") or {}, o)
     if dl_id in downloads:
         await atualizar(dl_id, arquivo=caminho, titulo=os.path.basename(caminho))
@@ -1788,11 +1783,11 @@ async def tentar_resgate_por_sniffer(dl_id: str, ctl: Controle, url: str, destin
 
     try:
         await atualizar(dl_id, status="analisando", fase="Procurando o vídeo na página", motor="navegador")
-        resultado = await sniffer.descobrir_manifesto(url, reportar=_reportar)
+        resultado = await sniffer.descobrir_manifesto(url, reportar=_reportar, ignorar_tls=bool(o.get("ignorar_tls")))
         _checar_sinal(ctl)
         if not resultado or dl_id not in downloads:
             return False
-        thumb = (resultado.get("thumb") or "").strip()
+        thumb = thumb_segura(resultado.get("thumb"))
         if not thumb:
             try:
                 thumb = await sniffer.gerar_thumbnail_ffmpeg(resultado["manifesto"], resultado.get("headers") or {})
@@ -1884,7 +1879,8 @@ def _aplicar_config(nova: dict | None):
     for k, v in nova.items():
         if v is not None:
             config[k] = v
-    dependencias.definir_ffmpeg(config.get("ffmpeg") or "")
+    # O caminho do FFmpeg vem das configurações do módulo; a página avulsa não tem esse campo.
+    dependencias.definir_ffmpeg((config.get("ffmpeg") or "") if MODO_HOSPEDADO else "")
 
 
 async def tratar(ws, dados: dict):
@@ -1969,7 +1965,7 @@ async def tratar(ws, dados: dict):
 
     elif acao == "abrir_arquivo":
         dl_id = dados.get("id")
-        arq = (downloads[dl_id].get("arquivo") or "").strip() if dl_id in downloads else caminho_midia_do_cliente(dados.get("arquivo"))
+        arq = ((downloads.get(dl_id) or dados).get("arquivo") or "").strip()
         if arq:
             abrir_arquivo_com_app_padrao(arq)
 
@@ -2234,10 +2230,32 @@ async def retomar(dados: dict):
 
 
 # ── Entry point ───────────────────────────────────────────────────────────────
+def abrir_websocket(host: str, porta: int, porteiro: sessao.Porteiro):
+    """websockets.serve com o porteiro na frente: quem não passa recebe 403 e o handler nem chega a rodar."""
+    limite = 8 * 1024 * 1024
+    texto = "Acesso recusado.\n"
+    try:
+        from websockets.asyncio.server import serve
+    except ImportError:  # websockets < 13
+        async def conferir_legado(caminho, cabecalhos):
+            return None if porteiro.aceita(caminho, cabecalhos) else (403, [], texto.encode("utf-8"))
+
+        return websockets.serve(handler, host, porta, max_size=limite, process_request=conferir_legado)
+
+    def conferir(conexao, pedido):
+        return None if porteiro.aceita(pedido.path, pedido.headers) else conexao.respond(403, texto)
+
+    return serve(handler, host, porta, max_size=limite, process_request=conferir)
+
+
 async def main():
     global _shutdown, _t_mono_ultima_atividade_download, _houve_cliente_ws_para_inatividade, _loop, fila
     host = os.environ.get("VDGET_HOST") or "localhost"
     porta = _int_env("VDGET_PORT", 8765)
+    token = _TOKEN_DO_MODULO if MODO_HOSPEDADO else sessao.novo_token()
+    if not sessao.token_valido(token):
+        sys.exit("[!] Modo hospedado sem token de conexão: o servidor só abre junto com o módulo.")
+    porteiro = sessao.Porteiro(token, porta, MODO_HOSPEDADO, host)
     _shutdown = asyncio.Event()
     _loop = asyncio.get_running_loop()
     fila = Agendador()
@@ -2245,7 +2263,12 @@ async def main():
     _houve_cliente_ws_para_inatividade = False
     print(f"[*] Cachalot · servidor em ws://{host}:{porta} · yt-dlp {dependencias.versao_ytdlp()}")
     atualizar_yt_dlp_em_segundo_plano()
-    async with websockets.serve(handler, host, porta, max_size=8 * 1024 * 1024):
+    async with abrir_websocket(host, porta, porteiro):
+        if not MODO_HOSPEDADO:  # só depois de a porta ser nossa: um segundo servidor não troca o token do primeiro
+            try:
+                sessao.gravar(_DIR_SERVIDOR, token)
+            except OSError as e:
+                print(f"[!] Não foi possível gravar {sessao.ARQUIVO}: a página não vai conseguir conectar ({e}).")
         tarefas = [asyncio.create_task(watchdog_inatividade_sem_download()), asyncio.create_task(fila.laco())]
         try:
             await _shutdown.wait()

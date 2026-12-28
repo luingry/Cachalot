@@ -13,20 +13,24 @@ namespace Cachalot.Module.Downloads
     {
         private const int DecodeWidth = 192;
         private const int MaxCached = 300;
+        private const int MaxDownloadBytes = 20 * 1024 * 1024;
 
         private static readonly Dictionary<string, Task<ImageSource>> Cache = new Dictionary<string, Task<ImageSource>>();
         private static readonly Lazy<HttpClient> Http = new Lazy<HttpClient>(() =>
         {
-            var client = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+            var client = new HttpClient { Timeout = TimeSpan.FromSeconds(20), MaxResponseContentBufferSize = MaxDownloadBytes };
             client.DefaultRequestHeaders.UserAgent.ParseAdd(
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36");
             return client;
         });
 
-        /// <summary>Null when the source is empty or cannot be decoded.</summary>
-        public static Task<ImageSource> LoadAsync(string source)
+        /// <summary>
+        /// Null when the source is empty or cannot be decoded. A file (first image of a gallery, already on disk) is
+        /// only read from inside <paramref name="folders"/>.
+        /// </summary>
+        public static Task<ImageSource> LoadAsync(string source, params string[] folders)
         {
-            if (string.IsNullOrWhiteSpace(source))
+            if (string.IsNullOrWhiteSpace(source) || (!IsInline(source) && !IsWeb(source) && !IsInside(source, folders)))
             {
                 return Task.FromResult<ImageSource>(null);
             }
@@ -46,27 +50,66 @@ namespace Cachalot.Module.Downloads
             }
         }
 
+        private static bool IsInline(string source) => source.StartsWith("data:", StringComparison.OrdinalIgnoreCase);
+
+        private static bool IsWeb(string source) =>
+            source.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || source.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// Whether the path is on a drive letter and inside one of the folders. Decided from the text alone: the disk
+        /// (or the network) is not touched for a path that is refused.
+        /// </summary>
+        internal static bool IsInside(string path, params string[] folders)
+        {
+            if (!IsDrivePath(path))
+            {
+                return false;
+            }
+            try
+            {
+                string full = Path.GetFullPath(path);
+                foreach (string folder in folders)
+                {
+                    if (IsDrivePath(folder) &&
+                        full.StartsWith(Path.GetFullPath(folder).TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+                }
+            }
+            catch (Exception error) when (error is ArgumentException || error is NotSupportedException || error is PathTooLongException)
+            {
+                // Not a usable path.
+            }
+            return false;
+        }
+
+        /// <summary>"C:\…": never a share, a device path, a relative path or an alternate stream.</summary>
+        private static bool IsDrivePath(string path) =>
+            path != null && path.Length >= 3 && path[1] == ':' && (path[2] == '\\' || path[2] == '/') &&
+            ((path[0] >= 'a' && path[0] <= 'z') || (path[0] >= 'A' && path[0] <= 'Z')) && path.IndexOf(':', 2) < 0;
+
         private static async Task<ImageSource> FetchAsync(string source)
         {
             try
             {
                 byte[] bytes;
-                if (source.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+                if (IsInline(source))
                 {
                     int comma = source.IndexOf(',');
-                    if (comma < 0 || source.IndexOf(";base64", 0, comma, StringComparison.OrdinalIgnoreCase) < 0)
+                    if (comma < 0 || source.Length > MaxDownloadBytes / 3 * 4 || source.IndexOf(";base64", 0, comma, StringComparison.OrdinalIgnoreCase) < 0)
                     {
                         return null;
                     }
                     bytes = Convert.FromBase64String(source.Substring(comma + 1));
                 }
-                else if (source.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || source.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                else if (IsWeb(source))
                 {
                     bytes = await Http.Value.GetByteArrayAsync(source).ConfigureAwait(false);
                 }
-                else if (Path.IsPathRooted(source) && File.Exists(source) && new FileInfo(source).Length < 40 * 1024 * 1024)
+                else if (File.Exists(source) && new FileInfo(source).Length < 40 * 1024 * 1024)
                 {
-                    // First image of a gallery download, already on disk.
+                    // LoadAsync already checked the folder.
                     bytes = File.ReadAllBytes(source);
                 }
                 else
