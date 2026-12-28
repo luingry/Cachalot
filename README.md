@@ -48,8 +48,7 @@ Cada site esconde o download de um jeito: o YouTube quer um programa, o Instagra
 
 1. Instale o [SwissTechKnife](https://github.com/luingry/SwissTechKnife/releases/latest).
 2. No SwissTechKnife, abra **Módulos** → **Cachalot** → **Instalar**.
-3. Clique em **Cachalot** na barra lateral, cole um link e pressione **Baixar**. Na primeira vez o Cachalot baixa o
-   próprio Python e o yt-dlp (cerca de 40 MB, um ou dois minutos); não é preciso instalar o Python.
+3. Clique em **Cachalot** na barra lateral, cole um link e pressione **Baixar**. Na primeira vez, o Cachalot busca sozinho o que precisa (cerca de 40 MB, um ou dois minutos).
 
 Recomendado: instale o **FFmpeg** (`winget install Gyan.FFmpeg`) para juntar vídeo e áudio, converter formatos e embutir capa e legendas.
 
@@ -77,6 +76,8 @@ Recomendado: instale o **FFmpeg** (`winget install Gyan.FFmpeg`) para juntar ví
 | Trocar a pasta de destino | Escolha ao lado do campo; as 10 últimas ficam lembradas |
 | Pausar, retomar ou cancelar | Use os botões de cada item, ou os de todos de uma vez |
 | Baixar de qualquer lugar | Copie um link e pressione **Ctrl+Alt+D** (ligue o atalho nas configurações) |
+| Ter sempre o mesmo formato de áudio em um site | **Configurações** → **Formato do áudio por site** |
+| Cortar uma música em trechos | Abra o [modo transiente](#modo-transiente) |
 | Acompanhar um canal | **Configurações** → **Canais seguidos**: avisa ou já baixa o que for novo |
 
 ## Configurações
@@ -92,9 +93,16 @@ Ficam na aba **Configurações** do Cachalot no SwissTechKnife:
 
 ## Extensão do navegador
 
-A extensão para Chrome, Edge e Brave manda para o Cachalot a página atual, um link (botão direito) ou um vídeo detectado na página, com os cookies do site para conteúdo que exige login (se eles são usados é escolha do Cachalot, em **Configurações** → **Login e cookies**). Pelo popup você acompanha o download e, quando termina, abre a pasta do arquivo.
+A extensão para Chrome, Edge e Brave manda para o Cachalot a página atual, um link (botão direito) ou um vídeo detectado na página, com os cookies do site para conteúdo que exige login (se eles são usados é escolha do Cachalot, em **Configurações** → **Login e cookies**). Pelo popup você acompanha o download e, quando termina, abre a pasta do arquivo. No SoundCloud, um botão no próprio player baixa a música que está tocando.
 
-Para instalar: **Cachalot** → **Configurações** → **Extensão do navegador** → **Instalar no Chrome…**. Detalhes em [extension/README.md](extension/README.md).
+Para instalar: **Cachalot** → **Configurações** → **Extensão do navegador** → **Instalar no Chrome…**. O assistente guia a instalação e o pareamento. Detalhes em [extension/README.md](extension/README.md).
+
+### Modo transiente
+
+Feito para quem produz ou remixa. O Cachalot analisa a música, mostra a forma de onda e a divide em trechos alinhados às batidas. Ouça, ajuste os cortes e salve só os trechos que quiser.
+
+- Abre no popup da extensão, a partir de uma música da página.
+- Também funciona com um arquivo de áudio ou vídeo do seu PC: use o botão ao lado de **Abrir o Cachalot**, no popup, ou o da área de novo download, na página do Cachalot. O arquivo não é copiado nem alterado.
 
 ## Privacidade
 
@@ -104,15 +112,15 @@ Para instalar: **Cachalot** → **Configurações** → **Extensão do navegador
 
 ## Bom saber
 
-- O `yt-dlp` é instalado e atualizado sozinho, uma vez por dia. O gallery-dl e o suporte a torrents são instalados no primeiro uso.
+- O Cachalot traz o próprio Python, e o `yt-dlp` é atualizado sozinho, uma vez por dia. Se você já tem um Python com o `yt-dlp`, ele continua sendo usado. O gallery-dl e o suporte a torrents são instalados no primeiro uso.
 - Sem o FFmpeg, os downloads saem no formato que o site entrega.
 - Ter o Deno ou o Node instalado melhora os formatos disponíveis no YouTube.
 - Se o YouTube pedir para “confirmar que você não é um robô”, o Cachalot tenta de novo com os cookies do site ou do seu navegador.
+- Algo deu errado? **Salvar diagnóstico**, no fim das configurações, reúne em um arquivo de texto o que aconteceu nos últimos minutos, para você enviar a quem estiver ajudando.
 
 ## Requisitos
 
-Windows 10 ou 11, [SwissTechKnife](https://github.com/luingry/SwissTechKnife) 0.5 ou mais novo e internet no primeiro uso (o Cachalot traz o
-próprio Python; um Python já instalado com `websockets` e `yt-dlp` também serve).
+Windows 10 ou 11, [SwissTechKnife](https://github.com/luingry/SwissTechKnife) e internet no primeiro uso.
 
 ## Para desenvolvedores
 
