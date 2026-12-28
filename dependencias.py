@@ -22,22 +22,43 @@ _lock = threading.Lock()
 _ffmpeg_configurado = ""
 
 
-def instalar_pacote(spec: str, timeout: int = 600) -> None:
+# Versões instaladas de cada pacote. As mesmas em iniciar.bat e em stk/Cachalot.Module/Backend/PrivateRuntime.cs (um
+# teste confere). O yt-dlp fica de fora de propósito: precisa estar sempre na última versão. O Python 3.10 é aceito,
+# mas ficou nas últimas versões que ainda têm suporte a ele.
+_PY310 = sys.version_info < (3, 11)
+VERSOES = {
+    "websockets": "16.1.1" if _PY310 else "17.4",
+    "curl-cffi": "0.15.0" if _PY310 else "0.17.0",  # a que a versão do yt-dlp para este Python aceita
+    "gallery-dl": "1.32.23",
+    "libtorrent": "2.1.3",
+    "deno": "2.9.8",
+    "playwright": "1.66.1",
+}
+YTDLP = "yt-dlp[default,curl-cffi]"
+
+
+def comando_pip(pacote: str, atualizar: bool = False) -> list[str]:
+    """pip install só com pacotes prontos (wheels): nada é compilado nem roda setup.py na instalação."""
+    spec = f"{pacote}=={VERSOES[pacote]}" if pacote in VERSOES else pacote
+    return [sys.executable, "-m", "pip", "install", *(["-U"] if atualizar else []), "-q", "--disable-pip-version-check",
+            "--only-binary", ":all:", spec]
+
+
+def instalar_pacote(pacote: str, timeout: int = 600) -> None:
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    r = subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--disable-pip-version-check", spec],
-                       capture_output=True, text=True, timeout=timeout, creationflags=flags)
+    r = subprocess.run(comando_pip(pacote), capture_output=True, text=True, timeout=timeout, creationflags=flags)
     if r.returncode != 0:
-        raise RuntimeError(f"pip install {spec} falhou: {(r.stderr or r.stdout or '').strip()[-400:]}")
+        raise RuntimeError(f"pip install {pacote} falhou: {(r.stderr or r.stdout or '').strip()[-400:]}")
     importlib.invalidate_caches()
 
 
-def garantir_modulo(nome_import: str, spec: str):
+def garantir_modulo(nome_import: str, pacote: str):
     """Importa o módulo, instalando o pacote na primeira vez. Bloqueante (chame em executor)."""
     with _lock:
         try:
             return importlib.import_module(nome_import)
         except ImportError:
-            instalar_pacote(spec)
+            instalar_pacote(pacote)
             return importlib.import_module(nome_import)
 
 
@@ -50,17 +71,25 @@ def modulo_presente(nome_import: str) -> bool:
 
 def definir_ffmpeg(caminho: str) -> None:
     global _ffmpeg_configurado
-    _ffmpeg_configurado = (caminho or "").strip().strip('"')
+    _ffmpeg_configurado = str(caminho or "").strip().strip('"')
+
+
+def _ffmpeg_escolhido() -> str:
+    """O FFmpeg das configurações: caminho completo da pasta dele ou de um executável com ffmpeg no nome."""
+    c = _ffmpeg_configurado
+    if not c or not os.path.isabs(c):
+        return ""
+    if os.path.isdir(c):
+        c = os.path.join(c, "ffmpeg.exe" if os.name == "nt" else "ffmpeg")
+    nome, ext = os.path.splitext(os.path.basename(c).lower())
+    return c if "ffmpeg" in nome and (os.name != "nt" or ext == ".exe") and os.path.isfile(c) else ""
 
 
 def ffmpeg() -> str:
     """Caminho do ffmpeg.exe, ou "" quando não há."""
-    c = _ffmpeg_configurado
-    if c:
-        if os.path.isdir(c):
-            c = os.path.join(c, "ffmpeg.exe" if os.name == "nt" else "ffmpeg")
-        if os.path.isfile(c):
-            return c
+    escolhido = _ffmpeg_escolhido()
+    if escolhido:
+        return escolhido
     achado = shutil.which("ffmpeg")
     if achado:
         return achado

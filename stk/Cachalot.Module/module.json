@@ -1,6 +1,6 @@
 {
   "id": "vd-get",
-  "version": "2.8.0",
+  "version": "2.8.1",
   "entryAssembly": "Cachalot.Module.dll",
   "entryType": "Cachalot.Module.CachalotModule",
   "sdkVersion": 1,
@@ -8,6 +8,15 @@
   "settings": true,
   "loadMode": "memory",
   "releaseNotes": [
+    {
+      "version": "2.8.1",
+      "notes": [
+        "Safer connections: Cachalot's download engine only answers Cachalot itself, and the browser bridge only answers the Cachalot extension.",
+        "\"Open\" plays or shows media, images, PDF and EPUB. Any other type of file is shown in its folder, and Windows treats it like any file downloaded by a browser.",
+        "Extra yt-dlp flags that run other programs or load code are ignored; every other flag keeps working. The FFmpeg chosen in Settings must have \"ffmpeg\" in its file name.",
+        "Components installed on demand now come in tested versions; yt-dlp still updates every day."
+      ]
+    },
     {
       "version": "2.8.0",
       "notes": [

@@ -5,6 +5,7 @@ using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Net.WebSockets;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -38,6 +39,7 @@ namespace Cachalot.Module.Backend
         private static readonly TimeSpan ReadyTimeout = TimeSpan.FromMinutes(3);
         private static readonly TimeSpan PrepareTimeout = TimeSpan.FromMinutes(30);
         private const int IdleSeconds = 180;
+        private const string TokenHeader = "X-Cachalot-Token";
 
         private readonly object _gate = new object();
         private readonly string _backendDirectory;
@@ -258,6 +260,7 @@ namespace Cachalot.Module.Backend
                 }
 
                 int port = FreePort();
+                string accessToken = NewAccessToken();
 
                 // -B/-u/-X utf8 instead of PYTHON* variables: the embeddable runtime (._pth) ignores those.
                 var start = new ProcessStartInfo(_pythonPath, "-B -u -X utf8 \"" + script + "\"")
@@ -277,6 +280,8 @@ namespace Cachalot.Module.Backend
                 start.EnvironmentVariables["VDGET_IDLE_SECONDS"] = IdleSeconds.ToString();
                 start.EnvironmentVariables["VDGET_DOWNLOADS"] = _defaultDownloads;
                 start.EnvironmentVariables["VDGET_DATA"] = _dataDirectory;
+                // The backend only accepts a connection that presents this launch's token. Never on the command line or in a log.
+                start.EnvironmentVariables["VDGET_TOKEN"] = accessToken;
                 start.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
                 start.EnvironmentVariables["PYTHONDONTWRITEBYTECODE"] = "1";
                 start.EnvironmentVariables["PYTHONUNBUFFERED"] = "1";
@@ -307,7 +312,7 @@ namespace Cachalot.Module.Backend
                 process.BeginErrorReadLine();
                 _log.Info($"Cachalot backend started (pid {process.Id}, port {port}).");
 
-                await ConnectAsync(process, port, session.Token).ConfigureAwait(false);
+                await ConnectAsync(process, port, accessToken, session.Token).ConfigureAwait(false);
             }
             catch (Exception error)
             {
@@ -413,7 +418,7 @@ namespace Cachalot.Module.Backend
             });
         }
 
-        private async Task ConnectAsync(Process process, int port, CancellationToken token)
+        private async Task ConnectAsync(Process process, int port, string accessToken, CancellationToken token)
         {
             var uri = new Uri("ws://127.0.0.1:" + port + "/");
             DateTime deadline = DateTime.UtcNow + ConnectTimeout;
@@ -425,6 +430,7 @@ namespace Cachalot.Module.Backend
                 }
                 var socket = new ClientWebSocket();
                 socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
+                socket.Options.SetRequestHeader(TokenHeader, accessToken);
                 try
                 {
                     await socket.ConnectAsync(uri, token).ConfigureAwait(false);
@@ -677,6 +683,16 @@ namespace Cachalot.Module.Backend
             {
                 return true;
             }
+        }
+
+        private static string NewAccessToken()
+        {
+            var bytes = new byte[32];
+            using (RandomNumberGenerator random = RandomNumberGenerator.Create())
+            {
+                random.GetBytes(bytes);
+            }
+            return BitConverter.ToString(bytes).Replace("-", string.Empty).ToLowerInvariant();
         }
 
         private static int FreePort()

@@ -4,7 +4,9 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Net.Sockets;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Threading;
@@ -49,6 +51,11 @@ namespace Cachalot.Tests
             Run("download item: detail line", ItemDetail);
             Run("clipboard: first link", ClipboardLink);
             Run("bridge: auth, origin and CORS", () => BridgeAsync().GetAwaiter().GetResult());
+            Run("bridge: only the extension and only this PC", () => BridgeCallersAsync().GetAwaiter().GetResult());
+            Run("bridge: slow, many and failed connections", () => BridgeConnectionsAsync().GetAwaiter().GetResult());
+            Run("open: media opens, other files are shown", OpenOnlyMedia);
+            Run("thumbnails: only files of the download", ThumbnailFolders);
+            Run("backend: module connects and downloads", () => BackendConnectionAsync().GetAwaiter().GetResult());
             Run("chrome: developer mode and unpacked extension", ChromeDetection);
             Run("extension: mirror, pairing and build files", ExtensionInstall);
             Run("python: helper processes never hang", ProcessRunnerNeverHangs);
@@ -447,6 +454,178 @@ namespace Cachalot.Tests
             {
                 bridge.Dispose();
             }
+        }
+
+        /// <summary>Sends a request as raw text; the status code, or 0 when the bridge closed without answering.</summary>
+        private static async Task<int> RawAsync(int port, string text)
+        {
+            using (var client = new TcpClient())
+            {
+                await client.ConnectAsync(IPAddress.Loopback, port);
+                NetworkStream stream = client.GetStream();
+                byte[] bytes = Encoding.ASCII.GetBytes(text);
+                var answer = new MemoryStream();
+                try
+                {
+                    await stream.WriteAsync(bytes, 0, bytes.Length);
+                    await stream.CopyToAsync(answer);
+                }
+                catch (IOException)
+                {
+                }
+                string head = Encoding.ASCII.GetString(answer.ToArray());
+                return head.StartsWith("HTTP/1.1 ") ? int.Parse(head.Substring(9, 3)) : 0;
+            }
+        }
+
+        private static async Task BridgeCallersAsync()
+        {
+            using (var bridge = new LocalBridge(() => "ABCD2345", "9.9.9", new ConsoleLog()))
+            {
+                bridge.Start();
+                Func<string, string, string, Task<int>> call = (method, host, origin) => RawAsync(bridge.Port,
+                    method + " /ping HTTP/1.1\r\n" + (host == null ? "" : "Host: " + host + "\r\n") + (origin == null ? "" : "Origin: " + origin + "\r\n") + "\r\n");
+                string here = "127.0.0.1:" + bridge.Port;
+                Equal(200, await call("GET", here, null));
+                Equal(200, await call("GET", "localhost:" + bridge.Port, "chrome-extension://abcdefghijklmnop"));
+                Equal(204, await call("OPTIONS", here, "chrome-extension://abcdefghijklmnop"));
+                foreach (string origin in new[] { "null", "https://site.example", "http://127.0.0.1:8080", "file://", "moz-extension://x" })
+                {
+                    Equal(403, await call("GET", here, origin));
+                    Equal(403, await call("OPTIONS", here, origin));
+                }
+                foreach (string host in new[] { "site.example:" + bridge.Port, "127.0.0.1.site.example", null })
+                {
+                    Equal(403, await call("GET", host, null));
+                }
+                True(LocalBridge.IsLoopbackHost("[::1]:47821") && LocalBridge.IsLoopbackHost("[::1]"), "IPv6 loopback");
+            }
+        }
+
+        private static async Task BridgeConnectionsAsync()
+        {
+            using (var bridge = new LocalBridge(() => "ABCD2345", "9.9.9", new ConsoleLog()) { ReadTimeout = TimeSpan.FromSeconds(2) })
+            {
+                bridge.Start();
+                string ping = "GET /ping HTTP/1.1\r\nHost: 127.0.0.1:" + bridge.Port + "\r\n\r\n";
+                var idle = new List<TcpClient>();
+                try
+                {
+                    for (int i = 0; i < LocalBridge.MaxConnections; i++)
+                    {
+                        var client = new TcpClient();
+                        await client.ConnectAsync(IPAddress.Loopback, bridge.Port);
+                        idle.Add(client);
+                    }
+                    await Task.Delay(300);
+                    Equal(0, await RawAsync(bridge.Port, ping));
+                    Task<int> closed = idle[0].GetStream().ReadAsync(new byte[1], 0, 1);
+                    True(await Task.WhenAny(closed, Task.Delay(8000)) == closed, "a client that never sends its request is closed");
+                    await Task.Delay(500);
+                    Equal(200, await RawAsync(bridge.Port, ping));
+                }
+                finally
+                {
+                    idle.ForEach(c => c.Close());
+                }
+            }
+
+            int calls = 0, accepted = 0;
+            var stop = new CancellationTokenSource();
+            Task loop = LocalBridge.AcceptLoopAsync(() =>
+            {
+                calls++;
+                if (calls == 1) throw new SocketException(10054);
+                if (calls == 2) return Task.FromResult(new TcpClient());
+                throw new ObjectDisposedException("listener");
+            }, client => { accepted++; client.Close(); }, stop.Token);
+            True(await Task.WhenAny(loop, Task.Delay(5000)) == loop && accepted == 1, "one failed accept does not stop the bridge");
+        }
+
+        private static void OpenOnlyMedia()
+        {
+            foreach (string name in new[] { "a.mp4", "a.MP3", "a.jpg", "a.pdf" })
+            {
+                Equal(@"C:\d\" + name, DownloadService.OpenCommand(@"C:\d\" + name).FileName);
+            }
+            foreach (string name in new[] { "a.exe", "a.lnk", "a.bat", "a.html", "a.zip", "a", "a.mp4.exe" })
+            {
+                System.Diagnostics.ProcessStartInfo start = DownloadService.OpenCommand(@"C:\d\" + name);
+                Equal("explorer.exe", start.FileName);
+                Equal("/select,\"C:\\d\\" + name + "\"", start.Arguments);
+            }
+        }
+
+        private static void ThumbnailFolders()
+        {
+            string dir = TempDir();
+            string inside = Path.Combine(dir, "baixados", "galeria");
+            string outside = Path.Combine(dir, "baixados-2");
+            Directory.CreateDirectory(inside);
+            Directory.CreateDirectory(outside);
+            byte[] png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==");
+            File.WriteAllBytes(Path.Combine(inside, "1.png"), png);
+            File.WriteAllBytes(Path.Combine(outside, "1.png"), png);
+            string folder = Path.Combine(dir, "baixados");
+            True(ThumbnailLoader.LoadAsync(Path.Combine(inside, "1.png"), folder).Result != null, "file of the download");
+            True(ThumbnailLoader.LoadAsync(Path.Combine(outside, "1.png"), folder).Result == null, "file elsewhere");
+            True(ThumbnailLoader.LoadAsync("data:image/png;base64," + Convert.ToBase64String(png), folder).Result != null, "inline image");
+
+            True(ThumbnailLoader.IsInside(@"c:\dados\x.jpg", @"D:\outra", @"C:\Dados\"), "second folder, any case");
+            foreach (string path in new[] { @"\\host\d\x.jpg", "//host/d/x.jpg", @"\\?\C:\d\x.jpg", @"\\.\C:\d\x.jpg", @"\d\x.jpg", @"C:x.jpg",
+                                            @"C:\d\..\x.jpg", @"C:\d\x.jpg:s", @"C:\d", "file:///C:/d/x.jpg", "x.jpg" })
+            {
+                True(!ThumbnailLoader.IsInside(path, @"C:\d", @"\\host\d"), "refused: " + path);
+            }
+        }
+
+        /// <summary>The module's own BackendHost against the packaged backend: no network, and nothing is installed.</summary>
+        private static async Task BackendConnectionAsync()
+        {
+            if (PythonLocator.FindReady() == null)
+            {
+                Console.WriteLine("   skipped: no Python with websockets and yt-dlp on this PC");
+                return;
+            }
+            Environment.SetEnvironmentVariable("VDGET_AUTO_UPDATE", "0");
+            Environment.SetEnvironmentVariable("VDGET_SNIFFER", "0");
+            string data = TempDir();
+            string downloads = Path.Combine(data, "baixados");
+            Directory.CreateDirectory(downloads);
+            var hostLog = new NullLog();
+            var log = new RecentLog(hostLog, data);
+            var done = new TaskCompletionSource<string>();
+            var backend = new BackendHost(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "backend"), data, downloads, log);
+            try
+            {
+                backend.MessageReceived += message =>
+                {
+                    if (message.TryGetValue("download", out object raw) && raw is Dictionary<string, object> download)
+                    {
+                        string status = Convert.ToString(download["status"]);
+                        if (status == "concluido") done.TrySetResult(Convert.ToString(download["arquivo"]));
+                        if (status == "erro") done.TrySetException(new Exception(Convert.ToString(download["erro"])));
+                    }
+                };
+                using (var server = new RangeServer(200000, 10000000))
+                {
+                    True(await backend.SendAsync(new Dictionary<string, object>
+                    {
+                        ["acao"] = "adicionar", ["urls"] = new[] { server.Url("pacote.zip") }, ["destino"] = downloads,
+                    }), "connected and sent");
+                    True(await Task.WhenAny(done.Task, Task.Delay(60000)) == done.Task && File.Exists(await done.Task), "downloaded");
+                }
+                log.Flush();
+            }
+            finally
+            {
+                backend.Dispose();
+                log.Dispose();
+            }
+            string printed = string.Join("\n", hostLog.Lines) + backend.LastError +
+                string.Concat(Directory.GetFiles(data, "*.*").Select(f => File.ReadAllText(f)));
+            True(printed.Contains("servidor em ws://") && !Regex.IsMatch(printed, "[0-9a-f]{64}"), "the access token is in no log");
+            try { Directory.Delete(data, true); } catch (IOException) { }
         }
 
         // ── integration (real Python backend, real network) ──

@@ -50,12 +50,12 @@ echo  [*] Verificando dependencias...
 %PY_EXE% %PY_ARGS% -c "import websockets" >nul 2>&1
 if errorlevel 1 (
     echo  [*] Instalando websockets...
-    %PY_EXE% %PY_ARGS% -m pip install websockets -q
+    %PY_EXE% %PY_ARGS% -m pip install --only-binary :all: "websockets==17.4; python_version>='3.11'" "websockets==16.1.1; python_version<'3.11'" -q
 )
 %PY_EXE% %PY_ARGS% -c "import yt_dlp" >nul 2>&1
 if errorlevel 1 (
     echo  [*] Instalando yt-dlp...
-    %PY_EXE% %PY_ARGS% -m pip install "yt-dlp[default,curl-cffi]" -q
+    %PY_EXE% %PY_ARGS% -m pip install --only-binary :all: "yt-dlp[default,curl-cffi]" -q
 )
 echo  [OK] Dependencias prontas.
 

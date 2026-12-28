@@ -2,6 +2,10 @@ __pycache__/
 *.pyc
 .vdget_sniffer.json
 
+# Sessão da versão avulsa (sessao.py), gravada a cada início do servidor.
+vdget_sessao.js
+vdget_sessao.js.tmp
+
 # Mídia baixada pelo utilizador — nunca deve entrar no repositório.
 /downloads/
 

@@ -1096,9 +1096,38 @@ function initDestinoCombobox() {
   renderDestinoDropdown();
 }
 
-function conectar() {
+// Token do servidor em execução (ver sessao.py), relido a cada tentativa porque muda a cada início.
+// Página aberta como arquivo: vem do vdget_sessao.js, gravado pelo servidor ao lado deste index.html.
+// Página do controlador.py: ele mesmo responde.
+function obterToken() {
+  if (location.protocol !== 'file:') {
+    return fetch('/api/sessao', { cache: 'no-store' })
+      .then(r => (r.ok ? r.json() : {})).then(r => r.token || '').catch(() => '');
+  }
+  return new Promise((resolve) => {
+    window.VDGET_TOKEN = '';
+    const s = document.createElement('script');
+    const fim = (carregou) => {
+      s.remove();
+      if (carregou && !window.VDGET_TOKEN) mostrarAviso('O servidor não reconheceu este index.html. Abra a página pelo iniciar.bat.', 6000);
+      resolve(window.VDGET_TOKEN);
+    };
+    s.onload = () => fim(true);
+    s.onerror = () => fim(false);
+    s.src = 'vdget_sessao.js?' + Date.now();
+    document.head.appendChild(s);
+  });
+}
+
+async function conectar() {
+  const token = await obterToken();
+  if (!token) {
+    setStatus(false);
+    if (!naoReconectar) agendarReconexao();
+    return;
+  }
   try {
-    ws = new WebSocket(WS_URL);
+    ws = new WebSocket(`${WS_URL}/?token=${encodeURIComponent(token)}`);
   } catch(e) {
     agendarReconexao(); return;
   }
@@ -1479,11 +1508,11 @@ const ICON_THUMB_FALLBACK = iconeSVG('<path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 
 // CDN com proteção de hotlink (Referer 403 é comum) não pode deixar um quadrado vazio:
 // volta pro ícone de status e libera dataset.thumbSrc pra não travar uma retentativa
 // futura com a mesma URL. Usado pelo <img onerror="..."> inline de buildCardHTML().
-function onThumbError(imgEl, status) {
+function onThumbError(imgEl) {
   const thumbDiv = imgEl.closest('.dl-thumb');
   if (thumbDiv) {
     delete thumbDiv.dataset.thumbSrc;
-    thumbDiv.innerHTML = ICON_THUMB[status] || ICON_THUMB_FALLBACK;
+    thumbDiv.innerHTML = ICON_THUMB[thumbDiv.dataset.status] || ICON_THUMB_FALLBACK;
   }
 }
 
@@ -1509,6 +1538,12 @@ function renderCard(dl) {
   card.id = `card-${dl.id}`;
   card.dataset.status = dl.status;
   card.innerHTML = buildCardHTML(dl);
+  card.addEventListener('click', (e) => {
+    const acao = e.target.closest('[data-acao]')?.dataset.acao;
+    if (acao === 'pasta') abrirPastaArquivo(dl.id);
+    else if (acao === 'abrir') abrirArquivoDireto(dl.id);
+    else if (acao === 'remover') removerItem(dl.id);
+  });
   lista.appendChild(card);
 }
 
@@ -1656,17 +1691,17 @@ function buildCardHTML(dl) {
                   : dl.status === 'baixando'  ? 'baixando' : '';
 
   const infoExtra = dl.status === 'baixando'
-    ? `<span class="dl-info"><b>${dl.velocidade || ''}</b>  ${dl.baixado || ''}/${dl.total || ''}  ETA ${dl.eta || ''}</span>`
+    ? `<span class="dl-info"><b>${escHtml(dl.velocidade || '')}</b>  ${escHtml(dl.baixado || '')}/${escHtml(dl.total || '')}  ETA ${escHtml(dl.eta || '')}</span>`
     : dl.status === 'analisando'
-    ? `<span class="dl-info">${dl.velocidade || 'procurando stream…'}</span>`
+    ? `<span class="dl-info">${escHtml(dl.velocidade || 'procurando stream…')}</span>`
     : dl.status === 'erro'
-    ? `<span class="dl-info" style="color:var(--red)">${dl.erro || 'Erro desconhecido'}</span>`
+    ? `<span class="dl-info" style="color:var(--red)">${escHtml(dl.erro || 'Erro desconhecido')}</span>`
     : dl.status === 'concluido'
-    ? `<span class="dl-info">concluído às ${dl.fim || ''}</span>`
+    ? `<span class="dl-info">concluído às ${escHtml(dl.fim || '')}</span>`
     : '';
 
   const thumbContent = dl.thumb
-    ? `<img src="${escHtml(dl.thumb)}" alt="" referrerpolicy="no-referrer" onerror="onThumbError(this, '${dl.status}')">`
+    ? `<img src="${escHtml(dl.thumb)}" alt="" referrerpolicy="no-referrer" onerror="onThumbError(this)">`
     : (ICON_THUMB[dl.status] || ICON_THUMB_FALLBACK);
 
   const showProgress =
@@ -1674,19 +1709,19 @@ function buildCardHTML(dl) {
     (['baixando', 'processando', 'pendente', 'analisando'].includes(dl.status) || pct > 0);
 
   const botoesConcluido = dl.status === 'concluido'
-    ? `<button type="button" class="btn-icon btn-open-folder" onclick="abrirPastaArquivo('${dl.id}')" title="Abrir pasta do arquivo">${ICON_FOLDER_BTN}</button>${
+    ? `<button type="button" class="btn-icon btn-open-folder" data-acao="pasta" title="Abrir pasta do arquivo">${ICON_FOLDER_BTN}</button>${
         dl.arquivo
-          ? `<button type="button" class="btn-icon btn-open-file" onclick="abrirArquivoDireto('${dl.id}')" title="Abrir arquivo">${ICON_PLAY_BTN}</button>`
+          ? `<button type="button" class="btn-icon btn-open-file" data-acao="abrir" title="Abrir arquivo">${ICON_PLAY_BTN}</button>`
           : ''
       }`
     : '';
 
   return `
-    <div class="dl-thumb" data-status="${dl.status}">${thumbContent}</div>
+    <div class="dl-thumb" data-status="${escHtml(dl.status)}">${thumbContent}</div>
     <div class="dl-body">
       <div class="dl-title" title="${escHtml(dl.url)}">${escHtml(dl.titulo || dl.url)}</div>
       <div class="dl-meta">
-        <span class="dl-status ${dl.status}">${dl.status}</span>
+        <span class="dl-status ${escHtml(dl.status)}">${escHtml(dl.status)}</span>
         ${infoExtra}
       </div>
       ${showProgress ? `
@@ -1696,7 +1731,7 @@ function buildCardHTML(dl) {
     </div>
     <div class="dl-actions">
       ${botoesConcluido}
-      <button type="button" class="btn-icon" onclick="removerItem('${dl.id}')" title="Remover">${ICON_X_BTN}</button>
+      <button type="button" class="btn-icon" data-acao="remover" title="Remover">${ICON_X_BTN}</button>
     </div>
   `;
 }

@@ -25,6 +25,9 @@ namespace Cachalot.Module.Backend
         internal const string PthName = "python314._pth";
         internal const string MarkerName = "cachalot-runtime.ok";
 
+        /// <summary>Same version as dependencias.py (a test compares them); yt-dlp always comes in its latest one.</summary>
+        internal const string Websockets = "websockets==17.4";
+
         private const string PipWheel = "pip-26.3-py3-none-any.whl";
         private const string PipUrl = "https://files.pythonhosted.org/packages/07/25/ee8c38ae72d66b844ce8eb9711ba905dba21ca1a8a0c960057c41cd23337/" + PipWheel;
         private const string PipSha256 = "f3b60b20ffaadd4415ed7957212a38ac63fa4c5fa375bd0f4a797777940fad13";
@@ -88,12 +91,12 @@ namespace Cachalot.Module.Backend
             ZipFile.ExtractToDirectory(wheel, Path.Combine(Directory, "Lib", "site-packages"));
 
             progress("Instalando o yt-dlp (primeira vez, leva um ou dois minutos)…");
-            ProcessRunner.Result pip = await Task.Run(() => Pip("websockets \"yt-dlp[default,curl-cffi]\"", log, token)).ConfigureAwait(false);
+            ProcessRunner.Result pip = await Task.Run(() => Pip(Websockets + " \"yt-dlp[default,curl-cffi]\"", log, token)).ConfigureAwait(false);
             if (!pip.Ok && !token.IsCancellationRequested)
             {
                 // curl-cffi is optional (browser impersonation); never let it block the install.
                 log("pip with curl-cffi failed; retrying without it");
-                pip = await Task.Run(() => Pip("websockets \"yt-dlp[default]\"", log, token)).ConfigureAwait(false);
+                pip = await Task.Run(() => Pip(Websockets + " \"yt-dlp[default]\"", log, token)).ConfigureAwait(false);
             }
             token.ThrowIfCancellationRequested();
             if (!pip.Ok)
@@ -121,7 +124,7 @@ namespace Cachalot.Module.Backend
 
         private ProcessRunner.Result Pip(string packages, Action<string> log, CancellationToken token) =>
             ProcessRunner.Run(PythonExe,
-                "-B -m pip install --prefer-binary --no-warn-script-location --disable-pip-version-check --no-input " + packages,
+                "-B -m pip install --only-binary :all: --no-warn-script-location --disable-pip-version-check --no-input " + packages,
                 PipTimeout, log, new Dictionary<string, string> { ["PIP_NO_INPUT"] = "1" }, token);
 
         internal static async Task DownloadAsync(string url, string target, string sha256, Action<int> progress,

@@ -491,7 +491,7 @@ namespace Cachalot.Module.Views
 
         private void OnFfmpegBrowse(object sender, RoutedEventArgs e)
         {
-            var dialog = new Microsoft.Win32.OpenFileDialog { Title = "Localizar o ffmpeg.exe", Filter = "ffmpeg.exe|ffmpeg.exe|Programas (*.exe)|*.exe" };
+            var dialog = new Microsoft.Win32.OpenFileDialog { Title = "Localizar o ffmpeg.exe", Filter = "ffmpeg.exe|ffmpeg.exe|FFmpeg (*ffmpeg*.exe)|*ffmpeg*.exe" };
             if (dialog.ShowDialog(Window.GetWindow(this)) == true)
             {
                 _prefs.FfmpegPath = dialog.FileName;
