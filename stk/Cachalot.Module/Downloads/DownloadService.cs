@@ -26,6 +26,9 @@ namespace Cachalot.Module.Downloads
 
         public string Title { get; set; }
         public Dictionary<string, object> Headers { get; set; }
+
+        /// <summary>Only this piece of the video; null: all of it.</summary>
+        public ClipSection Section { get; set; }
     }
 
     /// <summary>
@@ -148,7 +151,7 @@ namespace Cachalot.Module.Downloads
                 ["acao"] = "adicionar",
                 ["urls"] = list,
                 ["destino"] = folder ?? string.Empty,
-                ["opcoes"] = JobOptions(request?.Mode, request?.Quality, request?.Headers, request?.AudioFormat),
+                ["opcoes"] = JobOptions(request?.Mode, request?.Quality, request?.Headers, request?.AudioFormat, request?.Section),
                 ["config"] = Prefs.ToBackendConfig(),
             }).ConfigureAwait(true);
         }
@@ -157,7 +160,7 @@ namespace Cachalot.Module.Downloads
         {
             Remove(item);
             return AddAsync(new[] { item.Url }, string.IsNullOrEmpty(item.Destination) ? State.Folder : item.Destination,
-                new AddRequest { Mode = item.Mode, Quality = item.Quality, Headers = item.Headers });
+                new AddRequest { Mode = item.Mode, Quality = item.Quality, Headers = item.Headers, Section = item.Section });
         }
 
         public void Pause(DownloadItem item)
@@ -445,7 +448,8 @@ namespace Cachalot.Module.Downloads
             _awake.Dispose();
         }
 
-        private Dictionary<string, object> JobOptions(string mode, string quality, Dictionary<string, object> headers, string audioFormat = null)
+        private Dictionary<string, object> JobOptions(string mode, string quality, Dictionary<string, object> headers, string audioFormat = null,
+            ClipSection section = null)
         {
             string m = Modes.Normalize(mode ?? Prefs.Mode);
             var options = new Dictionary<string, object> { ["modo"] = m };
@@ -465,6 +469,10 @@ namespace Cachalot.Module.Downloads
             {
                 options["cabecalhos"] = headers;
             }
+            if (section != null)
+            {
+                options["trecho"] = section.ToBackend();
+            }
             return options;
         }
 
@@ -476,7 +484,7 @@ namespace Cachalot.Module.Downloads
             ["destino"] = item.Destination ?? string.Empty,
             ["titulo"] = item.Title == item.Url ? string.Empty : item.Title,
             ["grupo"] = item.Group ?? string.Empty,
-            ["opcoes"] = JobOptions(item.Mode, item.Quality, item.Headers),
+            ["opcoes"] = JobOptions(item.Mode, item.Quality, item.Headers, section: item.Section),
             ["config"] = Prefs.ToBackendConfig(),
         };
 
@@ -627,6 +635,10 @@ namespace Cachalot.Module.Downloads
             item.Files = (int)Num(data, "arquivos");
             item.FilePath = Str(data, "arquivo");
             item.FinishedTs = Num(data, "finalizado_ts");
+            if (data.TryGetValue("trecho", out object section))
+            {
+                item.Section = ClipSection.FromBackend(section);
+            }
             string thumb = Str(data, "thumb");
             if (thumb != item.Thumb)
             {
@@ -796,6 +808,7 @@ namespace Cachalot.Module.Downloads
             CreatedTs = item.CreatedTs,
             FinishedTs = item.FinishedTs,
             Headers = item.Headers,
+            Section = item.Section,
         };
 
         private DownloadItem FromRecord(HistoryRecord record, bool finished)
@@ -822,6 +835,7 @@ namespace Cachalot.Module.Downloads
                 FinishedTs = record.FinishedTs,
                 Progress = status == Statuses.Done ? 100 : record.Progress,
                 Headers = record.Headers,
+                Section = ClipSection.Sanitize(record.Section),
             };
             LoadThumbnail(item);
             return item;

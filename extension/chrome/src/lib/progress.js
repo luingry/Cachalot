@@ -8,11 +8,23 @@ export function downloadKey(url) {
     .replace(/\/+$/, "");
 }
 
-/** key -> the newest Cachalot item for that URL. */
+/**
+ * Key of a clip of a URL (only a piece of the video, { start, end } in seconds): a clip and the whole video are
+ * different downloads, each with its own button. URLs never hold a raw space, so no URL key looks like this.
+ */
+export function clipKey(url, section) {
+  const key = downloadKey(url);
+  const start = Number(section?.start);
+  const end = Number(section?.end);
+  if (!key || !Number.isFinite(start) || !Number.isFinite(end)) return key;
+  return `${key} [${start.toFixed(2)}-${end.toFixed(2)}]`;
+}
+
+/** key -> the newest Cachalot item for that URL (a clip under its clipKey). */
 export function latestByUrl(items) {
   const map = new Map();
   for (const item of Array.isArray(items) ? items : []) {
-    const key = downloadKey(item?.url);
+    const key = item?.section ? clipKey(item.url, item.section) : downloadKey(item?.url);
     if (!key) continue;
     const known = map.get(key);
     if (!known || (item.created || 0) > (known.created || 0)) map.set(key, item);

@@ -30,6 +30,19 @@ function normalizeMode(mode) {
   return mode === "audio" || mode === "video" ? mode : null;
 }
 
+/** Shorter than this is not a clip (Cachalot's ClipSection.MinLength). */
+export const MIN_SECTION_S = 0.1;
+
+/** { start, end } in seconds (two decimals) when it is a clip; null otherwise (the whole media). */
+export function normalizeSection(section) {
+  if (!section || typeof section !== "object") return null;
+  if (typeof section.start !== "number" || typeof section.end !== "number") return null;
+  if (!Number.isFinite(section.start) || !Number.isFinite(section.end)) return null;
+  const start = Math.round(Math.max(0, section.start) * 100) / 100;
+  const end = Math.round(section.end * 100) / 100;
+  return end - start >= MIN_SECTION_S ? { start, end } : null;
+}
+
 /** Body for POST /download following the bridge contract. */
 export function buildDownloadPayload({
   urls,
@@ -40,6 +53,7 @@ export function buildDownloadPayload({
   cookies = null,
   audioFormat = null,
   rememberFormat = false,
+  section = null,
 } = {}) {
   const list = (Array.isArray(urls) ? urls : [urls]).filter((u) => isSendableUrl(u));
   const body = { urls: list, mode: normalizeMode(mode), quality: null };
@@ -58,6 +72,8 @@ export function buildDownloadPayload({
     body.audioFormat = audioFormat;
     if (rememberFormat === true) body.rememberFormat = true; // Cachalot stores it for the page's site
   }
+  const clip = normalizeSection(section);
+  if (clip) body.section = clip; // only this piece of the video (the clip view)
   return body;
 }
 

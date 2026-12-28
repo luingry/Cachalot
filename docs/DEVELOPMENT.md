@@ -76,6 +76,30 @@ A extensão transforma o cartão de uma mídia na waveform do áudio, cortada no
    view com `request: { jobId }` (só `status`, nunca `prepare`). O caminho do arquivo nunca chega à extensão. Se o
    Cachalot reinicia, `estado` recarrega um job pronto do cache pelo id (`transientes.recarregar`).
 
+## Trecho do vídeo
+
+A extensão escolhe um pedaço do vídeo (`popup/clip.js`) e manda `section: { start, end }` (segundos, 2 casas)
+no `POST /download`. O caminho até o arquivo:
+
+1. **Ponte/módulo**: `ClipSection` (`stk/Cachalot.Module/Downloads`) lê o `section` (`BridgeDownload.Section`),
+   vira a opção `trecho: { inicio, fim }` do backend (`JobOptions`) e fica no item (`DownloadItem.Section`, lido do
+   campo `trecho` que o backend devolve, gravado no histórico): **Tentar de novo** e **Retomar** baixam o mesmo
+   trecho. `GET /downloads` devolve `section` em cada item; a extensão acompanha um trecho pela chave
+   `clipKey(url, section)` (`src/lib/progress.js`), separada da do vídeo inteiro.
+2. **Backend**: `opcoes_ytdlp.trecho_de` valida (≥ 0,1 s); no yt-dlp, `--download-sections "*início-fim"` e, em
+   vídeo, `--force-keyframes-at-cuts` (corte exato; sem isso o começo cai no keyframe anterior). Capítulos,
+   SponsorBlock e "ao vivo do início" ficam de fora. O nome ganha `sufixo_trecho` (` [1m05s-2m10s]`, sem `:`), então
+   `--no-overwrites` nunca confunde o trecho com o vídeo inteiro, e `ja_na_fila` compara o trecho também. Os motores
+   que não sabem baixar só um pedaço (HTTP direto, extrator nativo, navegador invisível) baixam tudo e
+   `cortar_trecho` corta com o ffmpeg no fim (vídeo recodificado em H.264/AAC; sem libx264, copiando; áudio copiado)
+   e apaga o arquivo inteiro. Galerias nunca entram num trecho.
+3. **Prévia**: o player embutido do YouTube não toca dentro de páginas de extensão (`ERRORS.md` -32), então a prévia
+   do YouTube e de streams que o popup não toca vem do `<video>` da própria aba: `src/content/clipframes.js` é
+   injetado no quadro certo (índice do elemento na varredura do popup), fala por uma porta `cachalot-clip`, obedece
+   tocar/pausar/posição e manda quadros JPEG (até 640×360, ~10/s tocando, um depois de cada busca). Vídeo protegido
+   (cross-origin sem CORS, DRM) não deixa copiar o quadro: o seletor avisa e segue só com a posição. Um arquivo de
+   vídeo direto toca num `<video>` do próprio popup (com o `Referer` da regra de prévia).
+
 ## Instalação da extensão pelo módulo
 
 `stk/Cachalot.Module/Setup`: na primeira vez que o módulo inicia com a janela do SwissTechKnife visível,

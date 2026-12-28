@@ -48,6 +48,7 @@ namespace Cachalot.Module.Downloads
         public double CreatedTs { get; set; }
         public double FinishedTs { get; set; }
         public Dictionary<string, object> Headers { get; set; }
+        public ClipSection Section { get; set; }
     }
 
     /// <summary>Reads and writes <c>state.json</c> under the module's data folder (atomic replace).</summary>

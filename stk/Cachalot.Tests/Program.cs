@@ -49,6 +49,7 @@ namespace Cachalot.Tests
             upgrade.Start();
             upgrade.Join();
             Run("download item: detail line", ItemDetail);
+            Run("clip section: parsing and round trip", ClipSectionParsing);
             Run("clipboard: first link", ClipboardLink);
             Run("bridge: auth, origin and CORS", () => BridgeAsync().GetAwaiter().GetResult());
             Run("bridge: only the extension and only this PC", () => BridgeCallersAsync().GetAwaiter().GetResult());
@@ -309,6 +310,28 @@ namespace Cachalot.Tests
             True(gallery.Detail.EndsWith("3 arquivos"), gallery.Detail);
         }
 
+        private static void ClipSectionParsing()
+        {
+            ClipSection json = ClipSection.FromJson(new Dictionary<string, object> { ["start"] = 12.5m, ["end"] = "40" });
+            True(json != null && json.Start == 12.5 && json.End == 40, "from the extension");
+            True(ClipSection.FromJson(new Dictionary<string, object> { ["start"] = 5, ["end"] = 5.05 }) == null, "too short");
+            True(ClipSection.FromJson(new Dictionary<string, object> { ["start"] = "x", ["end"] = 9 }) == null, "not a number");
+            True(ClipSection.FromJson(new Dictionary<string, object> { ["start"] = true, ["end"] = 9 }) == null, "bool");
+            True(ClipSection.FromJson("1-2") == null, "not an object");
+            ClipSection negative = ClipSection.From(-4, 3);
+            True(negative != null && negative.Start == 0 && negative.End == 3, "start clamped to 0");
+            ClipSection backend = ClipSection.FromBackend(new object[] { 1, 2.25m });
+            True(backend != null && backend.Start == 1 && backend.End == 2.25, "from the backend");
+            True(ClipSection.FromBackend(null) == null, "whole video");
+            Dictionary<string, object> sent = json.ToBackend();
+            Equal(12.5, (double)sent["inicio"]);
+            Equal(40.0, (double)sent["fim"]);
+            var serializer = new System.Web.Script.Serialization.JavaScriptSerializer();
+            HistoryRecord back = serializer.Deserialize<HistoryRecord>(serializer.Serialize(new HistoryRecord { Url = "u", Section = json }));
+            True(back.Section != null && back.Section.Start == 12.5 && back.Section.End == 40, "state.json round trip");
+            True(ClipSection.Sanitize(new ClipSection { Start = 9, End = 1 }) == null, "hand-edited state.json");
+        }
+
         private static void ClipboardLink()
         {
             Equal("https://youtu.be/abc", ClipboardLinks.First("veja isso: https://youtu.be/abc."));
@@ -344,9 +367,11 @@ namespace Cachalot.Tests
                     HttpResponseMessage ping = await http.GetAsync(root + "/ping");
                     string pingBody = await ping.Content.ReadAsStringAsync();
                     True(ping.StatusCode == HttpStatusCode.OK && pingBody.Contains("\"paired\":false") && pingBody.Contains("cachalot"), pingBody);
+                    True(pingBody.Contains("\"features\":[\"section\"]"), "ping lists the clip feature: " + pingBody);
 
                     string body = "{\"urls\":[\"https://www.youtube.com/watch?v=x\",\"javascript:alert(1)\"],\"mode\":\"audio\",\"pageUrl\":\"https://www.youtube.com/watch?v=x\"," +
-                                  "\"headers\":{\"Referer\":\"https://www.youtube.com/\"},\"cookies\":[{\"name\":\"SID\",\"value\":\"1\",\"domain\":\".youtube.com\"}]}";
+                                  "\"headers\":{\"Referer\":\"https://www.youtube.com/\"},\"cookies\":[{\"name\":\"SID\",\"value\":\"1\",\"domain\":\".youtube.com\"}]," +
+                                  "\"section\":{\"start\":12.5,\"end\":40}}";
                     HttpResponseMessage noAuth = await http.PostAsync(root + "/download", new StringContent(body, Encoding.UTF8, "application/json"));
                     Equal(HttpStatusCode.Unauthorized, noAuth.StatusCode);
 
@@ -368,6 +393,7 @@ namespace Cachalot.Tests
                     Equal(HttpStatusCode.Accepted, accepted.StatusCode);
                     True(received != null && received.Urls.Count == 1 && received.Mode == "audio" && received.Cookies.Count == 1 &&
                          (string)received.Headers["Referer"] == "https://www.youtube.com/", "parsed request");
+                    True(received.Section != null && received.Section.Start == 12.5 && received.Section.End == 40, "clip section");
 
                     Func<string, string, Task<HttpStatusCode>> openFolder = async (json, auth) =>
                     {

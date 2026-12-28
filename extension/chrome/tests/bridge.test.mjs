@@ -73,9 +73,9 @@ test("candidatePorts: override alone, else remembered then 47821..47830", () => 
 
 test("pingPort sends the bearer code and validates the app id", async () => {
   const fetchFn = fakeFetch({ 47821: cachalot("ABCD2345"), 47822: () => jsonResponse(200, { app: "other" }), 47823: () => jsonResponse(500, {}) });
-  assert.deepEqual(await pingPort(fetchFn, 47821, "ABCD2345"), { ok: true, port: 47821, version: "1.2.3", paired: true });
+  assert.deepEqual(await pingPort(fetchFn, 47821, "ABCD2345"), { ok: true, port: 47821, version: "1.2.3", paired: true, features: [] });
   assert.equal(fetchFn.calls[0].init.headers.Authorization, "Bearer ABCD2345");
-  assert.deepEqual(await pingPort(fetchFn, 47821, ""), { ok: true, port: 47821, version: "1.2.3", paired: false });
+  assert.deepEqual(await pingPort(fetchFn, 47821, ""), { ok: true, port: 47821, version: "1.2.3", paired: false, features: [] });
   assert.equal(fetchFn.calls[1].init.headers.Authorization, undefined, "no header without a code");
   assert.deepEqual(await pingPort(fetchFn, 47822, ""), { ok: false });
   assert.deepEqual(await pingPort(fetchFn, 47823, ""), { ok: false });
@@ -111,7 +111,7 @@ test("status: closed / unpaired / paired, remembering the working port", async (
   assert.equal((await client.status()).hasCode, true);
 
   storage.data[STORAGE_KEYS.code] = "ABCD2345";
-  assert.deepEqual(await client.status(), { state: "paired", port: 47823, version: "1.2.3" });
+  assert.deepEqual(await client.status(), { state: "paired", port: 47823, version: "1.2.3", features: [] });
 });
 
 test("status honours the port override", async () => {
@@ -236,4 +236,13 @@ test("describeBridgeError gives pt-BR messages", () => {
   assert.match(describeBridgeError({ error: "http", status: 404 }), /Atualize o módulo/);
   assert.match(describeBridgeError({ error: "timeout" }), /não respondeu/);
   assert.ok(describeBridgeError({}).length > 0);
+});
+
+test("ping lists what Cachalot understands (clips: section)", async () => {
+  const fetchFn = fakeFetch({ 47821: () => jsonResponse(200, { app: "cachalot", version: "2.8.0", paired: true, features: ["section", 7] }) });
+  assert.deepEqual((await pingPort(fetchFn, 47821, "ABCD2345")).features, ["section", "7"]);
+  const storage = memoryStorage({ [STORAGE_KEYS.code]: "ABCD2345" });
+  const client = createBridgeClient({ fetchFn, storage, pingTimeoutMs: 50 });
+  assert.deepEqual((await client.status()).features, ["section", "7"]);
+  assert.match(describeBridgeError({ error: "no_section" }), /atualize/i);
 });

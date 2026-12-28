@@ -62,6 +62,21 @@ anterior (`diagnosticsecent.previous.log`, sobrevive a crash: espelhado em disc
 
 ---
 
+## -32. Extensão: o player embutido do YouTube não toca no popup (erro 153, depois 152-4)
+
+**Sintoma:** um `<iframe src="https://www.youtube.com/embed/<id>?enablejsapi=1">` (ou `youtube-nocookie.com`) numa
+página da extensão mostra *Erro de configuração do player de vídeo — Erro 153*. Com uma regra do
+`declarativeNetRequest` pondo `Referer: https://www.youtube.com/` no `sub_frame`, o erro vira *Este vídeo não está
+disponível — 152 - 4*, também com `origin`/`widget_referrer` na URL. O mesmo iframe numa página `http://localhost`
+toca normalmente.
+**Causa:** o player do YouTube recusa ser embutido por uma origem `chrome-extension://` (confere quem o embute além
+do `Referer`).
+**Solução:** o seletor de trecho (`popup/clip.js`) não embute o YouTube: controla o `<video>` da própria aba e copia
+os quadros dele (`src/content/clipframes.js`, porta `cachalot-clip`). Não tente de novo o iframe/IFrame API do
+YouTube dentro do popup.
+
+---
+
 ## -31. SoundCloud: um .jpg da capa aparecia solto ao lado da música
 
 **Sintoma:** baixar uma faixa do SoundCloud (popup ou botão do player) deixava `Artista - Faixa.jpg` na pasta junto

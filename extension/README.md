@@ -132,6 +132,21 @@ mais nova).
       só. Duplo clique na bandeira volta ao começo; Ctrl+Z desfaz.
     - **Ctrl+Z** desfaz e **Ctrl+Shift+Z** / **Ctrl+Y** refaz as edições (divisórias, junções, fades, seções
       desativadas, resets). As edições ficam guardadas na sessão do navegador e o modo volta aberto se o popup fechar;
+  - **Trecho do vídeo** (ícone de filme com a linha do tempo, à direita da waveform, nos vídeos: o da página no
+    YouTube e os vídeos, HLS e DASH detectados): o cartão vira um seletor de trecho. Em cima, a **prévia**; embaixo,
+    a **linha do tempo** com o trecho em laranja e a posição atual (linha branca). Clicar na linha do tempo leva a
+    posição até ali; arrastar as alças laranja muda o começo ou o fim (a prévia mostra o quadro da alça), e arrastar
+    o meio do trecho o move inteiro. **Início aqui** e **Fim aqui** marcam o começo e o fim onde a posição está
+    (atalhos <kbd>I</kbd> e <kbd>O</kbd>; <kbd>Espaço</kbd> toca/pausa, as setas andam 1 s e, com Shift, 0,1 s).
+    Os campos **Início** e **Fim** aceitam `1:05`, `1:05.5`, `65` ou `1m05s` e acompanham as outras formas de
+    editar. Passar uma ponta da outra empurra a outra, mantendo o tamanho. O trecho começa na posição atual, com
+    30 s. **Baixar trecho** manda ao Cachalot só esse pedaço, em vídeo (`section` no `POST /download`); o botão
+    acompanha o download daquele trecho (o **Baixar** do vídeo inteiro não se mistura com ele) e o arquivo sai com
+    o trecho no nome, por exemplo `Vídeo [1m05s-2m10s].mp4`. A prévia vem do próprio player da página quando o popup
+    não consegue tocar o vídeo (YouTube, streams): a extensão injeta `src/content/clipframes.js` na aba, controla o
+    `<video>` dela (tocar, pausar, posição) e recebe os quadros, uns 10 por segundo enquanto toca; um arquivo de
+    vídeo direto toca no próprio popup. Durante um anúncio do YouTube o seletor espera. Um modo por vez (abrir o
+    transiente fecha o trecho e vice-versa); o seletor volta aberto, com o trecho escolhido, se o popup fechar;
 - **Menu do botão direito**: *Baixar com o Cachalot* (página, link — inclusive `magnet:` —,
   vídeo, áudio, imagem, quadro) e *Baixar só o áudio com o Cachalot* (página, link, vídeo,
   áudio). O ícone mostra ✓ ou ! por 2 segundos com o resultado.
@@ -223,6 +238,9 @@ que funcionou. Nas configurações dá para fixar uma porta.
 - As miniaturas são montadas só quando o popup abre: a extensão lê na página os players e a
   imagem de capa (permissão `scripting`) e, se o vídeo está visível, recorta um quadro da aba.
   Nada é guardado depois que o popup fecha.
+- No **Trecho do vídeo**, a prévia de vídeos que só tocam na página (YouTube, streams) vem de quadros
+  copiados do player da própria aba, só enquanto o seletor está aberto; eles vão direto para o popup e
+  não são guardados.
 - Para as prévias carregarem em sites que exigem a página de origem (proteção contra
   hotlink), enquanto o popup está aberto os pedidos de prévia da própria extensão levam o
   `Referer` da página (permissão `declarativeNetRequestWithHostAccess`). A regra vale só para
@@ -237,6 +255,8 @@ extension/chrome/
   src/sniffer.js         detecção de mídia (webRequest + chrome.storage.session)
   src/lib/*.js           lógica pura (plataformas, mídia, domínio, pareamento, ponte, transientes...)
   popup/transient.js     modo transiente (waveform, seções, zoom, divisórias)
+  popup/clip.js          trecho do vídeo (prévia, linha do tempo, início/fim); src/lib/clip.js é a parte pura
+  src/content/clipframes.js  injetado na aba para a prévia do trecho: controla o <video> da página e manda os quadros
   popup/  pages/  ui/    popup, configurações e tema compartilhado
   icons/                 active-<n>.png (colorido) / inactive-<n>.png (cinza)
   scripts/package.ps1    empacota em .zip
@@ -261,6 +281,7 @@ Uma parte só, ao lado de um Cachalot aberto (a extensão do teste fala só com 
 
 ```powershell
 py -3 extension/chrome/tests/e2e/run_e2e.py --only transient --bridge-port 47951 --work $env:TEMP\cachalot-ext-e2e
+py -3 extension/chrome/tests/e2e/run_e2e.py --only clip --bridge-port 47951 --work $env:TEMP\cachalot-ext-e2e
 ```
 
 Para depurar, o console do service worker (em `chrome://extensions` → *service worker*)

@@ -316,6 +316,7 @@ namespace Cachalot.Module
                 AudioFormat = format ?? (remembered.Length > 0 ? remembered : null),
                 Title = request.Title,
                 Headers = request.Headers,
+                Section = request.Section,
             });
             string what = request.Urls.Count == 1
                 ? (string.IsNullOrEmpty(request.Title) ? ClipboardLinks.Short(request.Urls[0]) : request.Title)
@@ -404,6 +405,7 @@ namespace Cachalot.Module
                         ["phase"] = item.Phase ?? string.Empty,
                         ["error"] = item.Error ?? string.Empty,
                         ["created"] = item.CreatedTs,
+                        ["section"] = item.Section?.ToJson(), // a clip of the video: the extension tells it from the whole one
                     });
                 }
             }));

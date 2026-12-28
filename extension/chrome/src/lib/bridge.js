@@ -70,8 +70,9 @@ async function readJson(response) {
 }
 
 /**
- * Pings one port. Resolves to { ok: true, port, version, paired } when Cachalot
- * answers, { ok: false } on any other response, error or timeout.
+ * Pings one port. Resolves to { ok: true, port, version, paired, features } when Cachalot
+ * answers, { ok: false } on any other response, error or timeout. features: what that
+ * Cachalot understands beyond the basics ("section": clips; an older one lists nothing).
  */
 export async function pingPort(fetchFn, port, code, timeoutMs = PING_TIMEOUT_MS) {
   try {
@@ -84,7 +85,8 @@ export async function pingPort(fetchFn, port, code, timeoutMs = PING_TIMEOUT_MS)
     if (!res || res.status !== 200) return { ok: false };
     const body = await readJson(res);
     if (!body || body.app !== "cachalot") return { ok: false };
-    return { ok: true, port, version: String(body.version || ""), paired: body.paired === true };
+    const features = Array.isArray(body.features) ? body.features.map(String) : [];
+    return { ok: true, port, version: String(body.version || ""), paired: body.paired === true, features };
   } catch {
     return { ok: false };
   }
@@ -137,13 +139,13 @@ export function createBridgeClient({
    * Current connection state:
    *   { state: "closed" }
    *   { state: "unpaired", port, version, hasCode }   (no code, or code rejected)
-   *   { state: "paired", port, version }
+   *   { state: "paired", port, version, features }
    */
   async function status() {
     const cfg = await readConfig();
     const found = await locate(cfg.code, cfg);
     if (!found) return { state: "closed" };
-    if (cfg.code && found.paired) return { state: "paired", port: found.port, version: found.version };
+    if (cfg.code && found.paired) return { state: "paired", port: found.port, version: found.version, features: found.features || [] };
     return { state: "unpaired", port: found.port, version: found.version, hasCode: Boolean(cfg.code) };
   }
 
@@ -295,6 +297,8 @@ export function describeBridgeError(result) {
       return "Esta página não pode ser enviada";
     case "not_found":
       return "Mídia não encontrada — recarregue a página";
+    case "no_section":
+      return "Este Cachalot ainda não baixa trechos — atualize o módulo no SwissTechKnife";
     case "http":
       if (result.status === 404) return "Atualize o módulo Cachalot no SwissTechKnife";
       if (result.status === 503) return "O Cachalot ainda está iniciando — tente de novo em instantes";

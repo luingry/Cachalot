@@ -15,7 +15,7 @@ import {
 } from "./lib/media.js";
 import { editorJobFromUrl, editorPagePath } from "./lib/localtransient.js";
 import { readMediaSession } from "./lib/pagescan.js";
-import { awaitingListing, downloadView, latestMatching } from "./lib/progress.js";
+import { awaitingListing, clipKey, downloadView, latestMatching } from "./lib/progress.js";
 import { parsePairingCode } from "./lib/pairing.js";
 import {
   COMMAND_SEND_PAGE,
@@ -283,7 +283,7 @@ async function resolveCookieChoice(tab, explicit) {
  * options: { urls, mode, headers, cookies (boolean | undefined = site setting), title (default: the tab's),
  *            audioFormat (picked in the format question), rememberFormat ("Lembrar para este site") }
  */
-async function sendToCachalot(tab, { urls, mode = null, headers = null, cookies, title = null, audioFormat = null, rememberFormat = false } = {}) {
+async function sendToCachalot(tab, { urls, mode = null, headers = null, cookies, title = null, audioFormat = null, rememberFormat = false, section = null } = {}) {
   if (!tab || !isHttpUrl(tab.url)) return { ok: false, error: "unsupported_page" };
   const withCookies = await resolveCookieChoice(tab, cookies);
   const cookieList = withCookies ? (await collectCookies(tab)).cookies : null;
@@ -296,10 +296,19 @@ async function sendToCachalot(tab, { urls, mode = null, headers = null, cookies,
     cookies: cookieList,
     audioFormat,
     rememberFormat,
+    section,
   });
   if (!payload.urls.length) return { ok: false, error: "unsupported_page" };
+  if (payload.section) {
+    // an older Cachalot ignores "section" and would download the whole video: only one that lists it gets a clip
+    const st = await bridge.status();
+    if (st.state === "closed") return { ok: false, error: "closed" };
+    if (st.state !== "paired") return { ok: false, error: "unauthorized" };
+    if (!st.features?.includes("section")) return { ok: false, error: "no_section" };
+  }
   const result = await bridge.download(payload);
-  if (result.ok) await rememberSent(payload.urls);
+  // a clip is followed under its own key: the whole video's button never shows it
+  if (result.ok) await rememberSent(payload.section ? payload.urls.map((u) => clipKey(u, payload.section)) : payload.urls);
   return result;
 }
 
@@ -430,17 +439,18 @@ const handlers = {
     };
   },
 
-  async sendPage({ tabId, mode = null, cookies, title = null, audioFormat = null, rememberFormat = false }) {
+  async sendPage({ tabId, mode = null, cookies, title = null, audioFormat = null, rememberFormat = false, section = null }) {
     const tab = await getTab(tabId);
     if (!tab) return { ok: false, error: "unsupported_page" };
     // title: the name the user typed in the popup (none: the tab's)
     return sendToCachalot(tab, {
       urls: [tab.url],
-      mode: mode === "audio" ? "audio" : null,
+      mode: mode === "audio" || mode === "video" ? mode : null, // video: the clip view (a clip is always video)
       cookies,
       title: title ? String(title) : null,
       audioFormat,
       rememberFormat,
+      section,
     });
   },
 
@@ -470,7 +480,7 @@ const handlers = {
     return bridge.audioFormat({ url: track, pageUrl: tab.url, mode: "audio" });
   },
 
-  async sendMedia({ tabId, id, cookies, audioFormat = null, rememberFormat = false }) {
+  async sendMedia({ tabId, id, cookies, audioFormat = null, rememberFormat = false, section = null }) {
     const tab = await getTab(tabId);
     if (!tab) return { ok: false, error: "unsupported_page" };
     const row = await findMedia(tabId, { id });
@@ -483,6 +493,7 @@ const handlers = {
       title: row.meta?.title ? [row.meta.artist, row.meta.title].filter(Boolean).join(" - ") : null,
       audioFormat,
       rememberFormat,
+      section,
     });
   },
 

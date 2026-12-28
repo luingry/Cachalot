@@ -1,6 +1,6 @@
 {
   "id": "vd-get",
-  "version": "2.8.1",
+  "version": "2.9.0",
   "entryAssembly": "Cachalot.Module.dll",
   "entryType": "Cachalot.Module.CachalotModule",
   "sdkVersion": 1,
@@ -8,6 +8,13 @@
   "settings": true,
   "loadMode": "memory",
   "releaseNotes": [
+    {
+      "version": "2.9.0",
+      "notes": [
+        "Download only a piece of a video: the new film button on the videos of the extension popup (YouTube, streams and video files) opens a clip picker with a preview and a timeline. Drag the ends, type the times, or use \"Início aqui\" and \"Fim aqui\", then \"Baixar trecho\".",
+        "The clip is cut exactly where you chose and is saved next to the full video with its times in the name, such as \"Video [1m05s-2m10s].mp4\". Retry and resume download the same clip."
+      ]
+    },
     {
       "version": "2.8.1",
       "notes": [
